@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 const { useBrowser } = await import("../browser/store.ts");
 const { useSettingsNav } = await import("../settings/settingsWindows.ts");
+const { typedNavigationEngine } = await import("../engines/engines.ts");
 
 const S = () => useBrowser.getState();
 const tabCount = () => Object.keys(S().tabs).length;
@@ -31,4 +32,15 @@ test("an ardia.dev/boost link offers the import sheet instead of loading in a ta
   assert.equal(useImportBoostSheet.getState().code, "ardia-boost:1:abcd");
   assert.equal(tabCount(), before, "no tab for a boost link");
   assert.notEqual(S().newTab(w, { url: "https://ardia.dev/boost" }), "", "the bare page is a normal tab");
+});
+
+test("chrome://settings opens as a Chromium page while the Ardia settings route stays native", () => {
+  S().hydrate({});
+  const w = S().createWindow({ url: "https://a.example/" });
+  const id = S().newTab(w, { url: "chrome://settings" });
+  assert.ok(id);
+  const tab = S().tabs[id];
+  assert.ok(tab);
+  assert.equal(tab.url, "chrome://settings");
+  assert.equal(typedNavigationEngine(S(), tab, "chrome://settings"), "chromium");
 });

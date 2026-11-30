@@ -14,7 +14,7 @@ variables) is in `docs/conventions.md`, enforced by `apps/browser/src/convention
   inline styles.
 - Native code lives in Expo modules under `packages/*/ios` (Swift / Objective-C++):
   - `packages/ardiacore`: the web engine, **ArdiaCore**: Chrome's own framework (`Chromium Framework.framework`,
-    Chromium 158.0.8127.36 + Helium 0.22.2 + our patch series, `docs/engine-build.md`) with our layer linked
+    Chromium 158.0.8127.88 + Helium 0.22.4 + our patch series, `docs/engine-build.md`) with our layer linked
     in, and the Expo modules and JS API the app uses (`docs/ardiacore-spike.md`, `docs/ardiacore-parity.md`).
     - **Chromium runs the process.** `main.swift` calls `ArdiaHost.run`: `ChromeMain` starts with our
       `ACMainDelegate`, `NSApp` is Chrome's `BrowserCrApplication`, and the React Native host (`AppDelegate`) starts
@@ -50,7 +50,7 @@ variables) is in `docs/conventions.md`, enforced by `apps/browser/src/convention
   edit there, then `scripts/agent/locked pod -- pnpm patch-commit <scratch dir>`, and read the new `.patch`:
   pnpm can add bogus `deleted file` entries (drop them and run `pnpm install` again under the same lock).
   Mark edits `[Ardia: … Ardia]`. Current patches: `react-native-macos` (a view's `transform` survives
-  AppKit layout and applies from its centre; RCTTiming's display link, c7ebd600; a view in a scroll view observes its bounds once, not once per re-add; focus() on a text field being edited keeps its edit, caret and selection; a placeholder change on an empty field being edited isn't a blur; a placeholder colour change on a field being edited reaches its field editor, so it shows once the field is emptied, and its text keeps the field's own colour; a single-line field with pastedTypes pastes only those as plain text, line breaks folded as in Chrome's omnibox, a088913e; a container whose children change leaves the ones already in place alone instead of re-adding every one, 6d7277fd; a mouse touch matches its own down on the same button and is never recorded twice, so JS never gets a null touch, 8bd086c8; mounts go through one queue in layout order, and a live-resize layout, which React Native mounts on the main thread at once, first mounts every older one still queued, so a zoomed window never keeps an older layout and its views track the window during the animation, 2f4aa603; a network task's callback blocks are atomic and only one of
+  AppKit layout and applies from its centre; RCTTiming's display link, c7ebd600; a view in a scroll view observes its bounds once, not once per re-add; focus() on a text field being edited keeps its edit, caret and selection; a placeholder change on an empty field being edited isn't a blur; a placeholder colour change on a field being edited reaches its field editor, so it shows once the field is emptied, and its text keeps the field's own colour; a single-line field with pastedTypes pastes only those as plain text, line breaks folded as in Chrome's omnibox, a088913e, and a clipboard with neither reads its first item's file URL or the plain text of its RTFD, RTF or HTML instead of beeping (an image alone still beeps), every line terminator folded, #650; a container whose children change leaves the ones already in place alone instead of re-adding every one, 6d7277fd; a mouse touch matches its own down on the same button and is never recorded twice, so JS never gets a null touch, 8bd086c8; mounts go through one queue in layout order, and a live-resize layout, which React Native mounts on the main thread at once, first mounts every older one still queued, so a zoomed window never keeps an older layout and its views track the window during the animation, 2f4aa603; a network task's callback blocks are atomic and only one of
   cancel, error and completion finishes it, so a cancel racing a completion never frees the block being called, #955; a React view whose parent and children are all React views leaves Auto Layout, which every macOS 26+ window engages and whose memory exploded with thousands of sidebar rows, #952; a view whose `overflow` changes redisplays its layer, so one that stops clipping at the same size stops masking its children; `measureInWindow` answers in the owning React root's points from its top left, and border images and decoded images use the view's own backing density, interface size included, and redraw when it changes; on a fractional pixel grid Yoga gives a node thinner than 3 device pixels one whole-pixel size wherever it sits, at least 1, so hairlines and 1 point rules neither vanish nor vary; a scroll tells hover once, from its RCTScrollView, not through an observer on every view in it; under a still pointer a view in it waits from the first step: it is left on the step that takes it out from under the pointer and none is entered until that list has been quiet for 60 ms (measured from its last real move), neither by the layout check nor by the enters AppKit sends for each view that scrolls under a real pointer, unless the pointer moved a point since hover last saw it before the scroll began, or since the last full hover check (then hover follows it at once), and a step that leaves the list where it was holds nothing; only views inside a list that just moved wait, each list on its own clock, so hover anywhere else is checked at once, and a row entered while the list coasts is left as soon as it scrolls away; an enter AppKit sends over the part of a view its scroll view clips, or one a scroll held, waits for the pointer to reach the shown part (one app-wide watch on mouse moves, kept only while something waits, tries it again), a leave goes only to a view that was entered, and a view that loses its hover handlers or leaves the window ends its hover state, with the leave it is owed; `removeClippedSubviews` hides the children further than 300 pt outside the scroll view's visible part instead of removing them, so AppKit skips them on each scroll step and measuring them still works, hides nothing while VoiceOver or Switch Control is on, never the child that holds the keyboard focus, and a hidden child that moves to another parent is shown there; a Pressable with no `onHoverIn` or `onHoverOut` asks for no mouse enter and leave, so its view gets no tracking area; a LayoutAnimation frame update sets the final frame at once and glides its layer there with additive Core Animation animations instead of AppKit's per-frame NSAnimationContext, and takes `controlPoints` for its curve, and a view still gliding (moving, or a clipping view's part not yet uncovered) takes no hits until it lands, #3660) and `expo-modules-core` (the JS
   runtime is prepared on the JS thread only, 364f5f7e).
 
@@ -196,6 +196,10 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
   agents' uncommitted work in the same file. Undo your own hunks by editing. A git worktree or a scratch clone is
   yours alone, so all of those are fine there (`scripts/agent/guard-git` lets them through); `~/chromium-build` is
   still shared, under `scripts/agent/locked chromium`.
+- **Before pushing GPUI port changes, run `scripts/gpui-checks.sh`** (`--help`): the format, clippy, full test and
+  bundle steps of the `GPUI crates` check, the same commands CI runs. A filtered `cargo test` misses crate-wide
+  guards such as `counted::guard` (every continuation keeps its consent), and a format pass before the last edit
+  misses that edit.
 - **Set up a worktree's dependencies with `scripts/agent/worktree-setup <worktree>`** (`--help`), never by
   copying or APFS-cloning `node_modules` or `Pods`: a `cp -Rc` of the JS dependencies writes about 93k inodes and
   keeps fseventsd above 100% CPU for its length, and its deletion costs the same again. The script links each
@@ -203,10 +207,19 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
   (lockfile, `.npmrc`, workspace manifests, patches, platform and Node major) under `~/ardia-scratch/deps.noindex/<key>`.
   The first worktree on new inputs builds that install under `locked pod`: about 6 s, plus any wait for running app
   builds. `@ardia/*` links point at the worktree's own packages.
+  - `apps/phone` has its own workspace and lockfile (with `packages/phone`), so the setup gives it a real install of its
+    own, `pnpm install --frozen-lockfile --prefer-offline` under `locked pod` (about 2 s from pnpm's store), and skips it
+    while its installed lockfile matches. Links can't serve it: React Native's and Expo's `pod install` resolve
+    packages by real path, so links put the shared tree's paths into `Podfile.lock` and the Xcode project, and pod
+    install writes into expo-sqlite, expo-modules-jsi and React Native's headers. In a worktree set up before #4751,
+    run the setup again. Then the phone's checks run from `apps/phone` (`node_modules/.bin/tsrs -p .`, `node --test …`,
+    `node_modules/.bin/jest`) and `apps/phone/scripts/build-sim-app` works (checked on a fresh worktree: 212 s, no
+    tracked file changed).
   - In a linked worktree, never `pnpm install`: its `.pnpmfile.cjs` refuses, and the read-only tree stops a bypass.
     `pnpm run` and `pnpm exec` print the refusal and still run, but calling tools directly is quieter:
     `node_modules/.bin/tsrs -p .`, `node --import ./src/test-loader.mjs --test …` in `apps/browser`, or
-    `node node_modules/react-native/cli.js start --port <n>` there for Metro. `metro.config.js` reads the link
+    `node ../../node_modules/react-native/cli.js start --port <n>` there for Metro (react-native sits in the root
+    `node_modules`; launch with `ac launch … --js localhost:<n>`). `metro.config.js` reads the link
     marker, so Metro, `js-bench.mjs bundle` and the Xcode bundle phase resolve through the links with no wrapper.
   - Changing dependencies (a lockfile, a patch, `pnpm patch`) needs a real install: `--undo` first, then
     `pnpm install` under `scripts/agent/locked pod`; to link again afterwards, run the setup with `--replace`, which
@@ -256,6 +269,8 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
     `--prebuilt-engine` to use the published engine instead of a stale `~/chromium-build`. A new engine framework is staged
     under the chromium lock: `--release` your chromium take first, or it uses your take (`--as`).
     `/tmp/ac-<name>.holder` says who holds a lock. Every `scripts/agent` script takes `--help`.
+    To choose where a heavy build or test run goes, `scripts/agent/pick-host [min_free_gb]` prints the least
+    loaded Mac on AC power with enough disk and reserves it for 5 minutes, so parallel agents spread out.
     When the main session runs the build train (`scripts/agent/train serve`: one shared build of the tree), don't
     build yourself: `train request --as <you>`, then `train wait --as <you>` prints the app to run.
   - Run: `scripts/agent/ac launch <the app build-app printed> --data <scratch>/data`
@@ -338,7 +353,9 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
     For the New Tab intro, launch with `--test shadersKeyWindow` (it only plays in a key window).
   - The user's screen may be locked: screen captures then fail or deliver no frames. Fall back to
     `ac.shell.devSnapshotWindow(windowId, path)` (`false` means it failed; the window's layers at 2x; Metal views
-    render blank; text opacity is applied twice, so a label at α reads 1 − (1 − α)², don't match colours on it),
+    render blank; text opacity is applied twice, so a label at α reads 1 − (1 − α)², don't match colours on it; the
+    traffic lights and other window chrome are missing, so PR and owner-facing media use `screencapture -l` whenever the
+    screen is unlocked),
     `globalThis.expo.modules.ArdiaAreaLight.debugSnapshot(dir)` (every Metal view, offscreen, with its frame),
     the accessibility tree and store state, and list "needs visual check" items in your report.
   - Hover and pressed states in a hidden instance (Debug builds): `ac.shell.devSetPointer(windowId, { x, y })` puts the
@@ -348,6 +365,12 @@ Engine files are in `engine/ardiacore/src/ardia/core`, app files in `packages/ar
     `ac.engine.call("windows.dev", { window: <windows.list's hasRoot window>, action: "mouse:down:x,y" })`, capture, then
     `mouse:up`. `ac.shell.devHoverStats(false).log` lists the enters and leaves the pointer caused. Controls that are
     disabled (back, forward and reload on a New Tab) show no hover.
+  - Trackpad scrolling in a hidden instance: `scripts/agent/trackpad <pid> <window-number> <x> <y> <dy> <steps>
+    [end|hold|momentum]` posts a phased two-finger scroll through the system event path, so a native scroll view
+    scrolls, coasts and rubber-bands as under a finger, with no pointer move or activation (`--help`). Use it for any
+    scroll, momentum or bounce check. `expo.modules.ArdiaSwipe.devSimulate` sends its events straight to `NSApp`, which
+    `NSScrollView`'s responsive scrolling never tracks: a list then shows only a few points of elastic pull and never
+    scrolls, so it can't prove scrolling works or doesn't.
 - Code style: read the surrounding code first and match its naming and idioms. No comments (AGENTS.md).
   Keep files cohesive; new features go in new files where sensible.
 - Dia fidelity: when you build UI, match Dia, and check it with numbers against a Dia capture

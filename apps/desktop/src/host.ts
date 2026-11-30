@@ -26,6 +26,8 @@ export type ArdiaHost = {
     glassPanels?: boolean;
     sandboxDecision?: string;
     shellZoom?: number;
+    surface?: string;
+    popover?: { id?: unknown; route?: unknown; props?: unknown };
   };
   call(name: string, profile: string, args: string | null): Promise<string>;
   invoke(method: string, args: Record<string, unknown>): Promise<unknown>;
@@ -43,6 +45,10 @@ export const ardiaHost = typeof window === "undefined" ? undefined : window.__ar
 
 export function hostProfile(profile: string | undefined, host: ArdiaHost = ardiaHost!) {
   return profile || host.bootstrap.profileId;
+}
+
+export function shellProfile(engine: string, host: Pick<ArdiaHost, "bootstrap"> = ardiaHost!) {
+  return engine === host.bootstrap.profileId ? "" : engine;
 }
 
 export function invokeHost<T = unknown>(method: string, args: Record<string, unknown>, host: ArdiaHost = ardiaHost!): Promise<T> {

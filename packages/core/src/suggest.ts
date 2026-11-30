@@ -14,7 +14,7 @@ import type { SuggestionResult, SuggestionSource, SuggestOptions, Suggestion, Su
 import { actionRow, createRow, dedupeSuggestions, Output, pageSuggestion, suggestionKey, type PageRow } from "./suggestionRows.ts";
 
 export type { CommandAction, Suggestion, SuggestionResult, SuggestionSource, SuggestionVia, SuggestOptions } from "./suggestion.ts";
-export { displayUrl } from "./pageText.ts";
+export { displayUrl, pageKey, withRootSlash } from "./pageText.ts";
 export { prepareSuggestions } from "./candidatePool.ts";
 export { dedupeSuggestions, listsRoutesApart, suggestionKey } from "./suggestionRows.ts";
 
@@ -108,7 +108,7 @@ export function buildSuggestions(raw: string, source: SuggestionSource, options:
   let found = 0;
   const top = new TopList(limit + 1);
   const tabTop = new TabList();
-  const typedUrl = scope ? null : fixupUrl(query);
+  const typedUrl = scope ? null : typedSettingsEngineUrl(query) ?? fixupUrl(query);
   const guessedUrl = scope || typedUrl ? null : spacedAddressGuess(query);
   const tabUrls = guessedUrl ? new Map(source.tabs.map((t) => [t.id, t.url])) : null;
   const tabUrl = (tabId: string | undefined) => (tabUrls && tabId ? tabUrls.get(tabId) : undefined);
@@ -229,6 +229,11 @@ export function buildSuggestions(raw: string, source: SuggestionSource, options:
   return shownVia ? { items, completion, via: shownVia } : { items, completion };
 }
 
+function typedSettingsEngineUrl(input: string): string | null {
+  const match = /^(view-source:)?chrome:\/\/settings(?=[/?#]|$)/i.exec(input);
+  return match ? `${match[1] ?? ""}chrome://settings${input.slice(match[0].length)}` : null;
+}
+
 function providerScopeSuggestions(query: string, scope: SearchScope, sections: readonly ProviderSection[], limit: number): SuggestionResult {
   const id = scope.providerId ?? "";
   const items: ProviderSuggestion[] = [];
@@ -250,12 +255,12 @@ function viaOf(items: readonly Suggestion[], via: ReadonlyMap<Suggestion, Sugges
 }
 
 function typedIsPage(t: PageText, q: string): boolean {
-  return q === t.shownLower || q === hostLowerOfPage(t);
+  return (!t.shownClipped && q === t.shownLower) || q === hostLowerOfPage(t);
 }
 
 function inlineMatch(t: PageText, q: string): boolean {
   if (hostLowerOfPage(t).startsWith(q) && originOfPage(t)) return true;
-  return q.includes("/") && !/[?#]/.test(t.shown) && t.shownLower.startsWith(q);
+  return !t.shownClipped && q.includes("/") && !/[?#]/.test(t.shown) && t.shownLower.startsWith(q);
 }
 
 function inlineTarget(q: string, c: Candidate): { text: string; url: string; favicon: string | null } {

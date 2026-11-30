@@ -1,10 +1,10 @@
 import { runOnJS } from "react-native-reanimated";
-import { interactionLine, lookTotalsBetween, summarizeFrames, type LookTotals } from "../../lib/framePerf";
+import { interactionLine, lookTotalsBetween, slowFrameOffsets, summarizeFrames, type LookTotals } from "../../lib/framePerf";
 import { isLabBuild, labLog, lookActivity, lookTotals } from "../../platform/lab";
 
 export type UiFrameRecorder = { start: () => void; stop: () => number[] };
 
-export const INTERACTION_WINDOW_MS = { deckScroll: 1200, deckOpen: 900, cardOpen: 900, trayOpen: 800, deckPull: 4000, deckPullLanding: 900 } as const;
+export const INTERACTION_WINDOW_MS = { deckScroll: 1200, deckOpen: 900, cardOpen: 900, trayOpen: 800, launch: 1500, sheetDrag: 1200, deckPull: 4000, deckPullLanding: 900, tabSwitch: 900 } as const;
 
 type Session = { name: string; windowMs: number; startedAt: number; lookAtStart: LookTotals | null; js: number[]; lastFrame: number | null; renders: Map<string, number>; frame: number | null; timer: ReturnType<typeof setTimeout> | null };
 
@@ -70,4 +70,5 @@ export function finishInteraction(elapsedMs?: number) {
   const ui = uiRecorder ? uiRecorder.stop() : null;
   const look = lookActivity();
   report(interactionLine(done.name, typeof elapsedMs === "number" ? Math.min(elapsedMs, done.windowMs) : done.windowMs, summarizeFrames(done.js), ui ? summarizeFrames(ui) : null, done.renders, look ? { ...look, during: lookTotalsBetween(done.lookAtStart, lookTotals()) } : null));
+  if (ui) report(`PAGELAB perf ${done.name} ui slow at ${slowFrameOffsets(ui).join(" ") || "none"}`);
 }

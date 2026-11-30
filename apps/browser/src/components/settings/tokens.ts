@@ -104,6 +104,9 @@ export const choicePreview = {
   topTabRows: [1, 1, 1, 1],
   shortTabRows: [1, 0.8, 0.9],
   switcherCards: [false, true, false],
+  switcherRows: [0.8, 0.65, 0.9, 0.55],
+  switcherRowLit: 1,
+  switcherRow: 9,
   resultLines: [0.9, 0.6],
   pageLines: [0.9, 0.75, 0.85, 0.6, 0.8],
   scale: 0.5,
@@ -119,6 +122,27 @@ export const choicePreview = {
   strip: 3,
   stripTop: 3,
   stripInset: 3,
+} as const;
+
+export const stripModePreview = {
+  inset: space.m,
+  top: space.m,
+  height: 9,
+  gap: 2,
+  tab: 30,
+  folded: 9,
+  faintAlpha: "66",
+  edgeFade: 0.4,
+  speaker: 8,
+  simpleTabs: 7,
+  simpleCount: "12",
+  geniusCount: "4",
+  geniusTabs: ["awake", "active", "sleeper", "awake", "sleeper", "awake", "awake"],
+  geniusLoopMs: 4200,
+  geniusPhases: [[0.15, 0.22], [0.32, 0.39], [0.5, 0.56]] as const,
+  resetAt: 0.94,
+  classicWidths: [18, 44, 18, 18, 30, 18, 18],
+  switchMs: 900,
 } as const;
 
 export const pictureChoice = { m: 84, l: 104, icon: 70, iconWidth: 72 } as const;

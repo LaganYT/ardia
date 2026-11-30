@@ -9,7 +9,7 @@ Hosted CI never runs `gclient sync`, GN or a Chromium build.
 | Piece | What it does |
 | --- | --- |
 | [`.github/workflows/linux.yml`](../.github/workflows/linux.yml) | Runs on pull requests and pushes to `main` that touch what the Linux build and its fixture suites read (not the Mac, iPhone, Android or Windows native code beyond the few files the parity fixtures compare against, which `scripts/ci/workflow-paths.test.mjs` checks), and by hand: a vouch `gate` job for pull requests from forks, then two `checks` jobs (the UI checks and the engine fixtures) and a `package` job on Blacksmith's `blacksmith-8vcpu-ubuntu-2404`. A pull request packages and smoke-tests the tarball alone unless it changes `scripts/linux`, the workflow or its setup action, or carries the `full-ci` label; pushes and manual runs also build, smoke-test and install the `.deb` and the AppImage and build and smoke-test the `.rpm`, then a `distro-packages` job installs the `.rpm` and builds and installs the Flatpak, one Blacksmith runner each |
-| [`.github/actions/linux-setup`](../.github/actions/linux-setup/action.yml) | Ubuntu packages for the fixtures (clang, dbus, NSS tools, gnome-keyring, PyGObject), Node 24, pnpm and `pnpm install --frozen-lockfile` |
+| [`.github/actions/linux-setup`](../.github/actions/linux-setup/action.yml) | Ubuntu packages for the fixtures (clang, dbus, NSS tools, gnome-keyring, PyGObject), Node 24, pnpm and `pnpm install --frozen-lockfile`. Packages go through [`scripts/linux/apt-install.sh`](../scripts/linux/apt-install.sh): no Recommends, and the package lists and `.deb`s a run fetched are kept in the actions cache (one entry per job and package list, renewed weekly), so a run installs them without the Ubuntu mirror and updates the lists only when they no longer suffice. It prints how many MB apt fetched and how long each apt command took |
 | [`scripts/linux/ci-checks.sh`](../scripts/linux/ci-checks.sh) | The engine-free checks. `--part ui` runs the `apps/desktop` and `scripts/linux` checks side by side; `--part engine --shard I/N` runs every Nth Python suite and `engine/ardiacore-linux/tests` module, those in parallel, because the suite takes well over five minutes serially. With no options it runs everything |
 | [`scripts/linux/publish-engine.sh`](../scripts/linux/publish-engine.sh) | Builder side: stages, strips and archives an engine from a Chromium out dir; `--upload` publishes it and adds its table row |
 | [`packages/ardiacore/prebuilt-engines-linux.tsv`](../packages/ardiacore/prebuilt-engines-linux.tsv) | `key<TAB>tag<TAB>sha256` for each Linux engine published in ardia-browser/ardia, and a fourth field, the key it was published under, when that engine's sources are this key's (rows carried over when the key changed) |
@@ -258,7 +258,8 @@ with `release.sh` and uploads them by hand.
 ### The AUR
 
 Every release carries `ardia-bin-<version>.src.tar.gz`, so Arch users can `makepkg -si` from the release page without
-the AUR ([linux-port.md](linux-port.md#installing-on-linux)). The AUR itself follows stable releases only.
+the AUR ([linux-port.md](linux-port.md#installing-on-linux)). `ardia-bin` isn't on the AUR yet; once it is, it follows
+stable releases only.
 
 After a stable release publishes, the `aur` job moves `ardia-bin` on the AUR to it: `scripts/linux/arch/publish-aur.sh
 <version> --sha256 <the tarball's digest>`, which checks the published tarball against that digest before it pushes,

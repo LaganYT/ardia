@@ -21,6 +21,7 @@ import { refreshPageSummariesEnabled, usePageSummariesEnabled } from "../../stat
 import { settingsTint, type SymbolName } from "../ui";
 import { CheckRow } from "./AppearancePage";
 import { Group, NavRow, PickerRow, SettingsPage, ToggleRow } from "./SettingsKit";
+import { useUpdateDot } from "../../state/appUpdate/store";
 
 type PanePage = Extract<SettingsRoute["page"], "general" | "tabs" | "appearance" | "search" | "siteSettings" | "experimental">;
 
@@ -48,10 +49,11 @@ const INTERVALS = (Object.keys(AUTO_ARCHIVE_INTERVALS) as AutoArchiveInterval[])
 
 export function SettingsPaneList() {
   const panes = SETTINGS_PANES.filter(paneShown);
+  const updateDot = useUpdateDot();
   return (
     <Group>
       {panes.map((pane, index) => (
-        <NavRow key={pane.page} title={pane.title} icon={pane.icon} tint={pane.tint} divider={index < panes.length - 1} onPress={() => pushSettings({ page: pane.page })} />
+        <NavRow key={pane.page} title={pane.title} icon={pane.icon} tint={pane.tint} dot={pane.page === "general" && updateDot} divider={index < panes.length - 1} onPress={() => pushSettings({ page: pane.page })} />
       ))}
     </Group>
   );
@@ -67,6 +69,7 @@ function Pane({ title, children }: { title: string; children: ReactNode }) {
 }
 
 export function GeneralPane() {
+  const updateDot = useUpdateDot();
   const appLinks = useEngines((s) => s.appLinks);
   const sharing = useUsageSharing((s) => s.sharing);
   const offersDefault = offersDefaultBrowser(useDefaultBrowser((s) => s.status));
@@ -90,7 +93,7 @@ export function GeneralPane() {
       </Group>
       <Group header="About">
         <NavRow title="Set up Ardia again" detail="Shows the welcome screens again." chevron={false} divider onPress={showOnboardingFromSettings} />
-        <NavRow title="About Ardia" onPress={() => pushSettings({ page: "about" })} />
+        <NavRow title="About Ardia" dot={updateDot} onPress={() => pushSettings({ page: "about" })} />
       </Group>
     </Pane>
   );
@@ -98,14 +101,13 @@ export function GeneralPane() {
 
 export function TabsPane() {
   const interval = usePreferences((p) => p.autoArchiveInterval);
-  const material = usePreferences((p) => p.materialYou);
-  const grid = useDeckGrid() && !material;
+  const grid = useDeckGrid();
   const incognito = useIncognito();
   return (
     <Pane title="Tabs">
-      <Group header="Tab view" footer={material ? "Grid is available with Material You off." : TABS_STYLE_FOOTER}>
-        <CheckRow title="Stack" checked={!grid} disabled={material} divider onPress={() => setDeckGrid(false, !incognito)} />
-        <CheckRow title="Grid" checked={grid} disabled={material} divider={false} onPress={() => setDeckGrid(true, !incognito)} />
+      <Group header="Tab view" footer={TABS_STYLE_FOOTER}>
+        <CheckRow title="Stack" checked={!grid} divider onPress={() => setDeckGrid(false, !incognito)} />
+        <CheckRow title="Grid" checked={grid} divider={false} onPress={() => setDeckGrid(true, !incognito)} />
       </Group>
       <Group header="Clean up" footer="Moves tabs you haven't used in this long to the Archive.">
         <PickerRow title="Archive inactive tabs" options={INTERVALS} selected={interval} onSelect={setArchiveInterval} />

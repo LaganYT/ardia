@@ -2,6 +2,7 @@ import { deletePassword } from "../../platform/passwords";
 import { orWarn } from "../../lib/fallback";
 import { assignPositions, folderChildren, SyncNative, type Adapter, type SealedLogin } from "../../platform/sync";
 import { bookmarkRoots, bookmarkUuidFor, ensureRoots, isBookmarkUuid } from "../bookmarks/bookmarks";
+import { bookmarksWritten } from "../bookmarks/engineSync";
 import { useBrowser, type BrowserState } from "../browser/store";
 import { engineProfile } from "../browser/model";
 import { profileOpened } from "../profiles/profileLoading";
@@ -13,6 +14,8 @@ import { isWebPageUrl } from "../../lib/url";
 import { BOOKMARK, DEVICE, DEVICE_TABS, RECEIVES_TABS, SHARE, bookmarkValue, passwordValue, recordId, type BookmarkValue, type DeviceRecord, type DeviceTabs, type PasswordValue, type ShareRecord } from "./records";
 import { isAsleep } from "../tabs/pageSession";
 import { withSyncWorkCounts } from "../telemetry/workCounts";
+import { consentToken } from "../telemetry/consentPeriod";
+import { notePasswordAdd, notePasswordReplace } from "../telemetry/syncSafetyCounts";
 
 const store = () => useBrowser.getState();
 
@@ -76,6 +79,8 @@ export function bookmarksAdapter(profileId: string): Adapter {
   const ready = () => !!store().bookmarksReady[engineProfile(store(), profileId)];
   return withSyncWorkCounts("bookmark", {
     prefix: BOOKMARK,
+    extractUsesBase: true,
+    savesWhole: true,
     extractsOnlyFrom: () => bookmarksToken(profileId),
     extract: (base) => {
       if (!ready()) return null;
@@ -130,7 +135,7 @@ export function bookmarksAdapter(profileId: string): Adapter {
       }
       return { values };
     },
-    apply: (visible) => {
+    apply: async (visible) => {
       if (!ready()) return false;
       const s = store();
       const [b, roots] = ensureRoots(s.bookmarks, engineProfile(s, profileId));
@@ -176,6 +181,7 @@ export function bookmarksAdapter(profileId: string): Adapter {
         if (folder?.kind === "folder") nodes[parent] = { ...folder, children: ids.sort(byPosition) };
       }
       useBrowser.setState({ bookmarks: { ...b, nodes } });
+      return await bookmarksWritten(engineProfile(s, profileId));
     },
   });
 }
@@ -204,12 +210,12 @@ const PASSWORD_READ_INTERVAL = 30_000;
 
 type SealedPasswords = {
   read: (engineProfile: string) => Promise<SealedLogin[] | null | undefined>;
-  save: (engineProfile: string, origin: string, username: string, sealed: string, replacing: boolean) => Promise<boolean>;
+  save: (engineProfile: string, origin: string, username: string, sealed: string, replaced: string) => Promise<boolean>;
 };
 
 const nativePasswords: SealedPasswords = {
   read: async (p) => SyncNative?.readPasswords(p),
-  save: async (p, origin, username, sealed, replacing) => !!(await SyncNative?.savePassword(p, origin, username, sealed, replacing)),
+  save: async (p, origin, username, sealed, replaced) => !!(await SyncNative?.savePassword(p, origin, username, sealed, replaced)),
 };
 
 export function passwordsAdapter(profileId: string, logins: SealedPasswords = nativePasswords): (forced: boolean) => Adapter {
@@ -243,6 +249,7 @@ export function passwordsAdapter(profileId: string, logins: SealedPasswords = na
       return (value && created.get(keyOf(value.o, value.u))) || undefined;
     },
     apply: async (visible, changed, base, records) => {
+      const consent = consentToken();
       const local = await read();
       if (!local) return false;
       let ok = true;
@@ -259,7 +266,8 @@ export function passwordsAdapter(profileId: string, logins: SealedPasswords = na
         if (have && known?.s !== have.s) continue;
         if (v) {
           if (have?.s === v.s) continue;
-          const saved = await logins.save(profile(), v.o, v.u, v.s, !!have).catch(orWarn(false));
+          const saved = await logins.save(profile(), v.o, v.u, v.s, have?.s ?? "").catch(orWarn(false));
+          (have ? notePasswordReplace : notePasswordAdd)(consent, saved);
           if (saved) records.landed(key);
           ok = saved && ok;
         } else if (have) {

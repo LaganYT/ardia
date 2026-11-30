@@ -116,35 +116,58 @@ function relativeImports(entries) {
 test("Checks starts on the paths its jobs read, the same on pull requests and on main", () => {
   const text = workflow("checks.yml");
   const filters = changeFilters(text);
-  assert.deepEqual(Object.keys(filters).sort(), ["browser", "code", "repo"]);
+  assert.deepEqual(Object.keys(filters).sort(), ["browser", "code", "phone", "repo"]);
   assertTriggersMatchFilters(triggerPaths(text, "pull_request"), filters, ".github/workflows/checks.yml");
   assert.match(text, /^  push:\n    branches: \[main\]\n    paths: \*inputs$/m);
 });
 
 test("every Checks job runs when its filter matches, when the filter can't tell and when the changes job fails", () => {
   const text = workflow("checks.yml");
-  for (const name of ["code", "browser", "repo"]) {
+  for (const name of ["code", "browser", "repo", "phone"]) {
     const fallback = `      ${name}: \${{ steps.filter.outcome != 'success' || steps.filter.outputs.${name} == 'true' }}`;
     assert.ok(text.includes(fallback), `${name} falls back to running`);
   }
   const jobs = text.split(/\n  (?=[a-z0-9-]+:\n)/).slice(1);
   const downstream = jobs.filter((job) => /\n    needs: changes\n/.test(job));
-  assert.equal(downstream.length, 3, "three jobs wait on the changes job");
+  assert.equal(downstream.length, 5, "five jobs wait on the changes job");
   for (const job of downstream) {
     const name = job.match(/^[a-z0-9-]+/)[0];
     assert.match(
       job,
-      /\n    if: \$\{\{ !cancelled\(\) && \(needs\.changes\.result != 'success' \|\| needs\.changes\.outputs\.(code|browser|repo) == 'true'\) \}\}\n/,
+      /\n    if: \$\{\{ !cancelled\(\) && \(needs\.changes\.result != 'success' \|\| needs\.changes\.outputs\.(code|browser|repo|phone) == 'true'\) \}\}\n/,
       `${name} runs when the changes job failed or timed out`,
     );
     assert.match(
       job,
-      /\n    concurrency:\n      group: checks-(code|browser-\$\{\{ matrix\.shard \}\}|repo)-\$\{\{ github\.ref \}\}\n      cancel-in-progress: true\n/,
+      /\n    concurrency:\n      group: checks-(code|browser-\$\{\{ matrix\.shard \}\}|repo|phone|phone-render-\$\{\{ matrix\.key \}\})-\$\{\{ github\.ref \}\}\n      cancel-in-progress: true\n/,
       `${name} cancels only superseded runs of the same job on main`,
     );
   }
   assert.match(text, /\nconcurrency:\n  group: checks-\$\{\{ github\.event_name == 'pull_request' && github\.ref \|\| github\.run_id \}\}\n  cancel-in-progress: true\n/);
   assert.match(text, /- id: filter\n        if: github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.changed_files < 3000\n        continue-on-error: true\n/);
+});
+
+test("Checks runs every phone test script: the typecheck, the node tests and each jest project of each render config", () => {
+  const scripts = JSON.parse(readFileSync(join(REPO, "apps/phone/package.json"), "utf8")).scripts;
+  assert.equal(scripts.test, "pnpm run test:node && pnpm run test:render", "the phone's test script is its node tests then its render suites");
+  const configs = [...scripts["test:render"].matchAll(/jest --config (\S+) --ci/g)].map(([, config]) => config);
+  assert.deepEqual(configs, ["jest.config.js", "jest.release.config.js"], "test:render still runs these two jest configs");
+  assert.equal(scripts["test:render"], configs.map((config) => `jest --config ${config} --ci`).join(" && "), "test:render runs nothing but its jest configs");
+  const text = workflow("checks.yml");
+  const job = (name) => text.split(/\n  (?=[a-z0-9-]+:\n)/).find((block) => block.startsWith(`${name}:\n`));
+  assert.match(job("phone"), /\n        run: pnpm run typecheck\n/);
+  assert.match(job("phone"), /\n        run: pnpm run test:node\n/);
+  const render = job("phone-render");
+  const matrix = [...render.matchAll(/\{ key: ([a-z-]+), project: ([a-z ]+), config: (\S+) \}/g)].map(([, key, project, config]) => ({ key, project, config }));
+  const projects = (config) => (config === "jest.config.js" ? ["ios", "android"] : ["ios release", "android release"]);
+  const wanted = configs.flatMap((config) => projects(config).map((project) => ({ key: project.replace(" ", "-"), project, config })));
+  assert.deepEqual(matrix, wanted, "the render matrix runs each project of each config once");
+  const base = readFileSync(join(REPO, "apps/phone/jest.config.js"), "utf8");
+  for (const name of ["ios", "android"]) assert.match(base, new RegExp(`displayName: "${name}", preset: "jest-expo/${name}"`), `jest.config.js still names its ${name} project`);
+  assert.match(readFileSync(join(REPO, "apps/phone/jest.release.config.js"), "utf8"), /displayName: `\$\{project\.displayName\} release`/, "the release config still names its projects after the base ones");
+  assert.match(render, /--selectProjects "\$\{\{ matrix\.project \}\}"/);
+  assert.match(render, /--maxWorkers=\d\b/, "the render suites run with a bounded worker count");
+  assert.match(base, /^  workerIdleMemoryLimit: "\d+G",$/m, "jest recycles a worker that grows past its memory limit");
 });
 
 test("Checks' code filter covers every site file the meadow check builds from", () => {
@@ -211,7 +234,7 @@ test("the repository job starts on the parity doc, the promises lock and every t
 test("Mac starts on the paths its jobs read, and its Swift tests run for the plugin sandbox, archive and import readers", () => {
   const text = workflow("mac.yml");
   const filters = changeFilters(text);
-  assert.deepEqual(Object.keys(filters).sort(), ["app", "swift"]);
+  assert.deepEqual(Object.keys(filters).sort(), ["app", "swift", "webui"]);
   assertTriggersMatchFilters(triggerPaths(text, "pull_request"), filters, ".github/workflows/mac.yml");
   assert.match(text, /^  push:\n    branches: \[main\]\n    paths: \*native$/m);
   for (const path of [
@@ -230,7 +253,7 @@ test("Mac starts on the paths its jobs read, and its Swift tests run for the plu
   }
   assert.ok(read.size >= 3, "the plugin tests still name the repository files they read");
   for (const path of read) assert.ok(matched(filters.swift, path), `a change to ${path}, which the plugin tests read, runs the Swift tests`);
-  for (const name of ["app", "swift"]) {
+  for (const name of ["app", "swift", "webui"]) {
     assert.ok(text.includes(`      ${name}: \${{ steps.filter.outcome != 'success' || steps.filter.outputs.${name} == 'true' }}`), `${name} falls back to running`);
     assert.match(text, new RegExp(`\\(needs\\.changes\\.result != 'success' \\|\\| needs\\.changes\\.outputs\\.${name} == 'true'\\)`), `${name} runs when the changes job failed`);
   }

@@ -1,7 +1,7 @@
 # Ardia on Linux
 
-The Linux port runs the same browser UI as the Mac app on the same Chromium (158.0.8127.36) and Helium (0.22.2, with
-helium-linux 0.22.2.1) pins. It targets x86-64 Linux on Wayland, with Hyprland and Omarchy as the main desktop; X11
+The Linux port runs the same browser UI as the Mac app on the same Chromium (158.0.8127.88) and Helium (0.22.4, with
+helium-linux 0.22.4.1) pins. It targets x86-64 Linux on Wayland, with Hyprland and Omarchy as the main desktop; X11
 works, and arm64 builds are configured but untested. It answers upstream issue #1, "Linux Support".
 
 On the Mac, ArdiaCore is a framework that the React Native app hosts. On Linux there is no React Native: Chromium's own
@@ -35,6 +35,44 @@ The acceptance suite is in [linux-acceptance.md](linux-acceptance.md) and CI in 
 - **Assets.** These come from `lib/ardia/ardia-ui` beside the executable, or from `--ardia-ui-dir` during development.
   The data source serves them only to a host's own shell `WebContents`. An ordinary tab that navigates to
   `chrome://ardia/` gets nothing.
+- **One shell renderer.** The shells of every regular window (Little Ardia and the settings and import windows
+  included) share one renderer per profile instead of one each. Each host builds its shell `WebContents` itself
+  (`CreateShellContents`) and gives it `PrivilegedParams` with Ardia's feature id when `SharedRendererFeature`
+  (`ac_desktop_webui_process_policy.h`) allows it, which is never for a private window or an off-the-record profile.
+  Chromium uses one process per site for privileged contents and keys that by profile, site (`chrome://ardia/`, the
+  site Chromium derives for any shell URL) and feature id, and it never puts privileged and ordinary contents in the
+  same process, so a private window's shell never joins the regular shells' renderer, even under the
+  renderer-process limit. Private shells are ordinary WebUI contents, so at that limit Chromium may still put two of
+  them in one ordinary renderer. No Chromium patch is involved. Each window still has its own document, `WebUI` and bridge (`Trusted`, `OwnsHandler` and
+  the renderer generation belong to one `WebContents`). Privileged contents can't open windows (`window.open` returns
+  null), which the shell never does.
+- **Shell recovery.** One crash now blanks every regular window, so each window reloads its shell after an abnormal
+  renderer exit (`ShellRecovery`, driven by `ShellRecoveryState`), at most 3 times a minute. A crash before the
+  shell's first commit loads `chrome://ardia/` instead of reloading. A crash while a reversible close or an app quit
+  is pending spends nothing and waits: a cancelled close resumes it, and so does a cancelled quit, seen at once when
+  `chrome::AddClosingAllBrowsersCallback` reports `false` and otherwise within 250 ms by polling
+  `IsTryingToQuit()` (Chromium can cancel a quit without that callback when no tab has a `beforeunload` handler); a
+  finished close or a started shutdown drops it. A recovery navigation, or the shell's initial load, that ends without
+  committing or commits an error page is retried within the same budget, whether or not an early-swapped frame looks
+  live; only a real document commit ends a recovery. The first reload starts the new renderer and the rest join it. Only the launch window's first `host-bootstrap.js` says
+  `startup: true` (`LaunchBootstrap`), and a recovery disarms it first, so a recovered or reloaded launch window,
+  even one that crashed before it ever fetched its bootstrap, never boots as a fresh launch and never replaces the
+  saved session.
+- **Recovery telemetry.** The host counts, for the whole run, how many recovery reloads it started (`attempts`), how
+  many windows came back with a committed shell (`recovered`) and how many it gave up on once the budget ran out
+  (`exhausted`), and writes them to `shell-recovery.json` in the profile's `Ardia` documents folder
+  (`ShellRecoveryTally`). At the next start, before any shell reads its bootstrap, it moves that file to
+  `shell-recovery-previous.json` (`RotateShellRecoveryDocuments`), and `app_launched` reports it as
+  `prev_shell_recovery_attempts`, `prev_shell_recovery_recovered` and `prev_shell_recovery_exhausted`, counts only and
+  only while sharing is on. Pages can read both files but not write or remove them. Exhaustion is reported at the next
+  launch because by then no shell is left to report it. On the dashboard, a session with `exhausted` above 0 is one
+  that left windows blank.
+- **What the tests cover.** `engine/ardiacore-desktop/tests/test_desktop_layer.py` runs the policy test
+  (`webui_process_policy_test.cc`) and compiles each host's real `CreateShellContents` and `ShellRecovery` against
+  stubbed content and base types to drive crashes, close and quit waits, cancellations, uncommitted recovery
+  navigations and pre-commit crashes. Only a built
+  engine shows the rest: three windows on one `chrome://ardia/` renderer, a private window on its own, and every
+  window coming back after the renderer is killed.
 - **Code cache.** `chromium-linux-auto-pip.patch` turns on Chromium's `WebUICodeCache`, so V8 keeps the shell's
   compiled scripts between launches. Chromium keys each entry by the script's URL and a hash of its source, so an
   updated bundle never runs old code. On an existing profile (Xvfb, llvmpipe, a shared box, median of 5 interleaved
@@ -237,6 +275,34 @@ The acceptance suite is in [linux-acceptance.md](linux-acceptance.md) and CI in 
   saved window into a closed window the way `closedForLaunch` does (tab layout kept, macOS's last-window marks and
   empty entries dropped). The snapshot saves every field the shared session saves except the Mac's early launch tab,
   including which settings were chosen (`settingsMeta`); `session.test.mjs` fails when the shared session adds one.
+- **One session format for both shells.** The React Native Mac app saves `windows`, `tabs`, `groups` and `splits` as
+  lists; a WebUI shell's own file keeps them as tables keyed by row id, which the Linux engine's startup tab reads. Both
+  readers take either form, row collection by row collection, so a mixed file loads whole. The Mac app lists tables
+  before its migrations and its row checks (`sessionWithListedRows`), and the WebUI keys lists before shaping, so
+  shaping a second time changes nothing.
+- **Writing.** The native merges (`MergeLinuxSession` and `mergeSession`) only merge row by row when the base, the
+  save and the file use the same form; otherwise the save replaces the collection. So the WebUI's writer sends each
+  collection in the form the file holds it in, as last seen at launch, in a write reply or in a session event, and a
+  WebUI window on a Mac list file keeps writing lists. Its first write after shaping changed the file merges against
+  the file as read, so migrated, repaired or cleaned collections are written back whole. The Mac app saves a table
+  file back as lists at launch, edited or not. A Mac app write that changes a collection's form while a WebUI window is
+  running is the one case still replaced whole; the two shells don't run on one profile at once.
+- **What the WebUI keeps for the Mac app.** A sleeping tab's `page.wake` restore handle (left out of the WebUI's live
+  tab, written back while the tab keeps its address and the WebUI hasn't loaded it since launch) and the early launch hints (`launchTab`, `launchBackdrop`,
+  `linkProfile`), kept while the focused window's profile, tabs and active tabs, the profiles, Restore Session and the
+  engine mode are unchanged.
+- **Rows the readers drop.** Rows that aren't objects, ids the object prototype holds (`__proto__`, `constructor`,
+  `toString`), tabs without a string `windowId`, `profileId` and `url`, windows without a `profileId`, a `tabIds` list
+  and `activeTabIds`, groups without a `windowId`, `profileId` and `tabIds` list, and splits whose `slots` don't
+  read as slots are dropped by both readers; a valid row filed under a key that isn't its id is recovered only when no correctly keyed copy exists
+  (the correctly keyed row wins), and the Mac app keeps any file with dropped or misfiled rows aside first.
+- **Startup prewarm.** Native prewarm reads only its own form. `ArdiaSavedSession.mm` on the Mac needs every row
+  collection as a list; `ac_linux_startup_tab.cc` on Linux needs `windows` and `tabs` as tables (list-shaped `groups`
+  or `splits` alone don't stop it). A file that misses that finds no launch tab and is left to the JS session loader,
+  which loads it losslessly.
+- `sessionShells.test.mjs` (desktop and browser) round-trips Mac → WebUI → Mac and WebUI → Mac → WebUI. Telemetry
+  counts launches whose file held collections in the other shell's form, before any migration, as
+  `session_from_other_shell`.
 
 ### Pages
 
@@ -469,8 +535,8 @@ export PYTHONDONTWRITEBYTECODE=1
 mkdir -p "$AC_CHROMIUM_BUILD"
 
 git clone https://chromium.googlesource.com/chromium/tools/depot_tools.git "$AC_CHROMIUM_BUILD/depot_tools"
-git clone --depth 1 --branch 0.22.2 https://github.com/imputnet/helium-chromium.git "$AC_CHROMIUM_BUILD/helium"
-git clone --depth 1 --branch 0.22.2.1 https://github.com/imputnet/helium-linux.git "$AC_CHROMIUM_BUILD/helium-linux"
+git clone --depth 1 --branch 0.22.4 https://github.com/imputnet/helium-chromium.git "$AC_CHROMIUM_BUILD/helium"
+git clone --depth 1 --branch 0.22.4.1 https://github.com/imputnet/helium-linux.git "$AC_CHROMIUM_BUILD/helium-linux"
 git -C "$AC_CHROMIUM_BUILD/helium" fetch --depth 1 origin "$(sed -n 's/^helium_chromium_commit = //p' engine/patches/build/helium-pins.ini)"
 
 source engine/patches/build/env.sh
@@ -552,14 +618,9 @@ a `.sha256` file beside it (`sha256sum -c <asset>.sha256` checks a download):
   with the new release's `.flatpak` (`flatpak update` takes over once Ardia is on Flathub); Ardia says when one is out.
   `flatpak uninstall --delete-data dev.ardia.Ardia` removes it and its data. What works differently in the sandbox is
   under Packaging and installing › Flatpak.
-- **Arch: `ardia-bin`.** Once the package is on the AUR, which follows stable releases:
-
-  ```bash
-  yay -S ardia-bin
-  ```
-
-  Without the AUR, or for a nightly, build it from the release's Arch source package. It holds the PKGBUILD and
-  `.SRCINFO` pinned to that release's tarball, which makepkg downloads and checks against its sha256:
+- **Arch: `ardia-bin`.** Build it from the release's Arch source package; `ardia-bin` isn't on the AUR yet. The
+  package holds the PKGBUILD and `.SRCINFO` pinned to that release's tarball, which makepkg downloads and checks
+  against its sha256:
 
   ```bash
   tar xf ardia-bin-<version>.src.tar.gz
@@ -589,9 +650,9 @@ a `.sha256` file beside it (`sha256sum -c <asset>.sha256` checks a download):
   `/usr/share/polkit-1/actions/dev.ardia.linux.policy` and, on Ubuntu, `/etc/apparmor.d/ardia`.
 
 The `.deb`, a tarball installed with `install.sh` and the AppImage update themselves from each release's signed
-self-update manifest (`lib/ardia/ardia-update`, under Packaging and installing). `ardia-bin` updates with pacman like
-any AUR package, the `.rpm` with dnf or zypper and the Flatpak with flatpak: Ardia tells you about a new release and
-leaves installing it to them.
+self-update manifest (`lib/ardia/ardia-update`, under Packaging and installing). `ardia-bin` updates by building the
+new release's Arch source package, the `.rpm` by installing the new one with dnf or zypper and the Flatpak by
+installing the new `.flatpak`: Ardia tells you about a new release and leaves installing it to you.
 
 ## Packaging and installing
 
@@ -781,7 +842,7 @@ command ([linux-ci.md](linux-ci.md) › Linux releases).
   icon, `cobalt.ini` and zypak are there, the permissions hold the grants above and nothing more of the home folder,
   `ardia-update kind` is `managed`, Ardia starts headless with renderers and no `--no-sandbox` through zypak and
   opens a page over DevTools, and `flatpak uninstall --delete-data` leaves no app, export or data folder.
-- **Arch.** `scripts/linux/arch/PKGBUILD` is the AUR package `ardia-bin`: it downloads
+- **Arch.** `scripts/linux/arch/PKGBUILD` is the package `ardia-bin`: it downloads
   `Ardia-<version>-linux-x64.tar.xz` from the `v<version>` release, checks its pinned sha256 and installs it with the
   tarball's `install.sh`, then makes `chrome-sandbox` setuid root, as Arch's own `chromium` does, for kernels without
   unprivileged user namespaces. `scripts/linux/arch/update-pkgbuild.sh <version> --package <tarball>` (or `--sha256`) sets
@@ -790,11 +851,12 @@ command ([linux-ci.md](linux-ci.md) › Linux releases).
   pins the 0.2.47-nightly.2 test build this was verified with, on purpose: its sha256 is a real tarball's, and every
   release writes its own pair with `--out` instead of moving it. The release preflight
   (`scripts/release/preflight.mjs`) checks the `pkgver` and tarball URL `update-pkgbuild.sh` derives for the version and
-  that the committed `.SRCINFO` matches. The AUR copy moves with each stable release.
+  that the committed `.SRCINFO` matches. `ardia-bin` isn't on the AUR yet: there's no AUR account or
+  `AUR_SSH_PRIVATE_KEY`, so the publishing below only dry-runs until there is.
   `scripts/linux/arch/publish-aur.sh <version> --sha256 <digest>` clones `ssh://aur@aur.archlinux.org/ardia-bin.git`
   (host keys pinned in `aur_known_hosts`), refuses to go back a version (a nightly counts as older than its stable), checks that the release's tarball has the
   digest, commits and pushes; `--dry-run` clones over HTTPS and pushes nothing. The Release workflow runs it after
-  each stable release ([linux-ci.md](linux-ci.md) › The AUR).
+  each stable release, as a dry run while the key is missing ([linux-ci.md](linux-ci.md) › The AUR).
   `release.sh` also packs the PKGBUILD and `.SRCINFO` it pins to the release's tarball into
   `ardia-bin-<version>.src.tar.gz` (a folder `ardia-bin/`), which every release carries, nightlies included.
   To try a local tarball, write the pair with `update-pkgbuild.sh <version> --package <tarball> --out <folder>`, put
@@ -967,11 +1029,11 @@ caller: sync keys, sealing and opening files and passwords, and the recovery phr
   ready, and Check Now and the app menu read Restart to Update. Every update toast has Later, which only closes it:
   the same version isn't offered again, and a dismissed Restart toast isn't shown again by another window. Where it can't (an engine without the methods, or
   `unsupported`), Check Now asks before opening the release page and an automatic check offers it once as a toast, and
-  the toggle is hidden. An install a package manager owns (`managed`: the AUR's `ardia-bin`, the `.rpm`, the Flatpak)
-  is told to update there and offered the release page (Open Release Page, or the toast's View): a Flatpak to
-  install the new `.flatpak`, the others the AUR command or the new `.rpm`. No command is copied: the `.rpm` and the
-  Flatpak bundle have no repository or remote to update from, and `ardia-update kind` says only `managed`, so the
-  dialog can't tell an AUR install apart (#4078). When Check Now runs in Settings and no regular window is open to show the page, a dialog gives
+  the toggle is hidden. An install a package manager owns (`managed`: `ardia-bin`, the `.rpm`, the Flatpak) is
+  offered the release page (Open Release Page, or the toast's View): a Flatpak to install the new `.flatpak`, the
+  others the new `.rpm` or the new Arch source package to build with `makepkg -si`. No command is copied: Ardia has
+  no repository, AUR package or Flatpak remote to update from yet, and `ardia-update kind` says only `managed`, so the
+  dialog can't tell an Arch install from an `.rpm` (#4078). When Check Now runs in Settings and no regular window is open to show the page, a dialog gives
   its link with Copy Link instead. A failed download or install falls back to the release page once and isn't retried automatically.
 - **Self-update.** `ac_linux_self_update.cc` serves `ArdiaUpdates.installKind`, `update(version)`, `status()`,
   `claimOutcome(run)` and `restart`; the rules are in `ac_linux_self_update_policy.h`. The engine owns each run, so it
@@ -1289,8 +1351,11 @@ caller: sync keys, sealing and opening files and passwords, and the recovery phr
   command runs:
   - With an engine that advertises both `report.files` and `report.send` it opens the Mac's report sheet (Problem
     reports below).
-  - Otherwise, or when the host sets a `feedbackURL` with `%s`, it opens a new issue in a tab (GitHub's, or that
-    page), its body a short template and Copy Diagnostics' report. The shell's `connect-src 'none'` stops the sheet's
+  - Otherwise it opens the repo's bug form (`issues/new?template=bug_report.yml`) in a tab with its fields filled:
+    `what-happened` gets a short template and Copy Diagnostics' report, `version` the app version and `app` Windows or
+    Linux (from `osBuild`). The form, not a blank issue, because the repo turns blank issues off. A host's own
+    `feedbackURL` with `%s` gets the same text instead. Either address is kept under GitHub's 8,000-character limit by
+    dropping the report's last lines first (`report_sheet_opened` `trimmed`). The shell's `connect-src 'none'` stops the sheet's
     own post, and `ArdiaReport` answers unavailable or empty values (`appModuleFallbacks.ts`).
 - **Favicon accents.** `ArdiaDockSelection.iconAccent` (the command bar's scope pulse) runs in the shell: a port of
   the Mac's dominant-hue pick over a 32 px canvas copy of a `data:` or `blob:` favicon (`iconAccent.ts`). Other URLs
@@ -2175,7 +2240,7 @@ Both are ports of the Mac's native code (`ArdiaWebView+Peek.mm`, `ArdiaWebView+T
   from the page's bottom edge, in the shell's points, when the pointer is over the page
   (`ShellHostView::PointerFromPageBottom`, `ac_desktop_status_geometry.h`). The shared UI moves the bubble to the top
   when the pointer is near the bottom.
-- **`ArdiaSystem.setThinScrollBars(thin)`** (Settings › Appearance › Scroll bars). Helium turns on Chromium's
+- **`ArdiaSystem.setThinScrollBars(thin)`** (`pageScrollBars` in `config.json`). Helium turns on Chromium's
   overlay scroll bars in the mode that follows the OS, which on Linux is GTK's `gtk-overlay-scrolling`.
   `chromium-linux-thin-scroll-bars.patch` adds `ui::NativeTheme::SetArdiaLinuxThinScrollBars`: Thin makes
   `NativeTheme::CalculateUseOverlayScrollbar` prefer overlay scroll bars whatever GTK says, and the change runs the
@@ -2547,7 +2612,7 @@ These were open at the time of the PR.
   Peek or Little Ardia still doesn't apply on Linux.
 - **Link status bubble.** The pointer's place is the last one Chromium saw in this window. With an older engine the
   status carries no `fromBottom` and the bubble stays at the bottom.
-- **Scroll bars.** Follow the system and Thin look the same on a desktop whose GTK setting already prefers overlay
+- **Scroll bars.** `"system"` and `"thin"` look the same on a desktop whose GTK setting already prefers overlay
   scroll bars, which is GTK's default. Thin needs Chromium's `OverlayScrollbar` feature, on by default here; with it
   turned off by a flag the setting does nothing.
 - **Hardware details.** The GPU name and the hardware decoders are empty until Chromium's GPU process has reported,

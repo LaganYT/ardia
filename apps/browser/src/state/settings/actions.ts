@@ -36,9 +36,24 @@ export function chooseCommandBarPlacement(commandBarPlacement: Settings["command
   noteSettingsPick("commandBar", commandBarPlacement === "field" ? "field" : "centred");
 }
 
+export function chooseTabStripMode(tabStripMode: Settings["tabStripMode"]) {
+  useBrowser.getState().updateSettings({ tabStripMode });
+  noteSettingsPick("tabStripMode", tabStripMode);
+}
+
 export function chooseAfterClosingTab(afterClosingTab: Settings["afterClosingTab"]) {
   useBrowser.getState().updateSettings({ afterClosingTab });
   noteSettingsPick("afterClosingTab", ({ tabAbove: "above", tabBelow: "below", previouslyActive: "recent" } as const)[afterClosingTab]);
+}
+
+export function chooseTabSwitcherOrder(tabSwitcherOrder: Settings["tabSwitcherOrder"]) {
+  useBrowser.getState().updateSettings({ tabSwitcherOrder });
+  noteSettingsPick("tabSwitcherOrder", tabSwitcherOrder === "recent" ? "recent" : "in_order");
+}
+
+export function chooseTabSwitcherView(tabSwitcherView: Settings["tabSwitcherView"]) {
+  useBrowser.getState().updateSettings({ tabSwitcherView });
+  noteSettingsPick("tabSwitcherView", ({ thumbnails: "thumbnails", compactList: "compact_list", none: "none" } as const)[tabSwitcherView]);
 }
 
 export function setMouseShortcut(id: string, button: Shortcut | null) {

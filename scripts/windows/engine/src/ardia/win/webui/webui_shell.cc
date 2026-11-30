@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "ardia/core/ac_hooks.h"
+#include "ardia/desktop/ac_desktop_webui_process_policy.h"
 #include "ardia/win/hooks.h"
 #include "ardia/win/launch_guard.h"
 #include "ardia/win/main.h"
@@ -150,6 +151,7 @@ class ShellDataSource : public content::URLDataSource {
                            : nullptr);
             },
             std::move(callback), path == "index.html"));
+    host->NoteAssetServed(path);
   }
 };
 
@@ -170,7 +172,9 @@ class ShellController : public content::WebUIController {
 
 class ShellConfig : public content::DefaultWebUIConfig<ShellController> {
  public:
-  ShellConfig() : DefaultWebUIConfig("chrome", "ardia") {}
+  ShellConfig()
+      : DefaultWebUIConfig(ardia::desktop_webui_process::kShellScheme,
+                           ardia::desktop_webui_process::kShellHost) {}
   bool IsWebUIEnabled(content::BrowserContext* context) override {
     return !Profile::FromBrowserContext(context)->IsOffTheRecord();
   }
@@ -236,6 +240,11 @@ bool ShellPassesPoint(gfx::NativeView child, const gfx::Point& location) {
   return WindowRegistry::Get().ShellPassesPoint(child, location);
 }
 
+bool DispatchReservedShortcut(const views::FocusManager* focus,
+                              const ui::Accelerator& accelerator) {
+  return WindowRegistry::Get().DispatchReservedShortcut(focus, accelerator);
+}
+
 bool OffTheRecordNavigation(content::WebContents* source, const GURL& url) {
   return WindowRegistry::Get().OffTheRecordNavigation(source, url);
 }
@@ -250,6 +259,7 @@ void RegisterWebUIShell() {
 void InstallWebUIShellHooks() {
   g_ardia_win_hosts_normal_windows = true;
   g_ardia_win_shell_frame = true;
+  g_ardia_win_dispatch_reserved_shortcut = &DispatchReservedShortcut;
   g_ardia_win_frame_view = &webui::CreateShellFrameView;
   g_ardia_keeps_window_without_tabs = &KeepsWindowWithoutTabs;
   g_ardia_linux_companion_owner = &CompanionOwner;

@@ -196,7 +196,18 @@ owner's Mac ──▶ ardia.dev/_ch/ (read-only ClickHouse user)   ardia.dev/_re
     crashed process's main thread name, `CrRendererMain`, `CrGpuMain`, `CrUtilityMain`). New fields: `crash_process`
     (`browser`, `renderer`, `gpu`, `utility`, `alerts`, `plugin`), `crashed_version` and `crashed_build` (the app version
     that crashed, which is the previous one when the report is found after an update; empty for helpers),
-    `crashed_engine_version` (helpers), `crash_termination` (`SIGNAL`, `CODESIGNING`…), `crash_uptime_s` (how
+    `crashed_engine_version` (helpers), `crash_termination` (`SIGNAL`, `CODESIGNING`…), and since #2371
+    `crash_termination_code` (the report's termination code: the signal number for `SIGNAL`),
+    `crash_termination_indicator` (the system's indicator as a fixed kind, its trailing code dropped: `trace_trap`,
+    `segmentation_fault`, `bus_error`, `abort_trap`, `illegal_instruction`, `killed`, `terminated`, `floating_point`,
+    `invalid_page`, else `other`), `crash_exception_code` (the first Mach exception code: 1 is `KERN_INVALID_ADDRESS` for
+    `EXC_BAD_ACCESS`), `crash_fault_near_null` (`EXC_BAD_ACCESS` only, from the second exception code: whether the
+    faulting address is below 1 MiB. That's an address-range indicator, not proof of a null dereference: it fits a null
+    pointer plus an offset, and also a corrupted pointer that happens to land low. The address itself is never sent),
+    `crash_thread` (the crashed thread's kind from a fixed list, only when the report names its faulting thread:
+    `chrome_main` for `CrBrowserMain`, `CrRendererMain`, `CrGpuMain` and `CrUtilityMain`, `thread_pool`, `io`, `compositor`, `web_worker`, `media`, `react_js`, `react_other`, `appkit_events`, `apple_other`, else `other`;
+    never the name) and `crash_queue` (`main` for the main dispatch queue, else `other`; likewise only for a named
+    faulting thread), `crash_uptime_s` (how
     long the process ran), `crash_vm_writable_mb` (the report's `Writable regions: Total=`, the virtual size of its
     writable regions, not what it wrote), and the context saved before the crash:
     `ctx_tabs`, `ctx_windows`, `ctx_profiles`, `ctx_footprint_mb` (the app process's physical footprint),
@@ -280,7 +291,7 @@ owner's Mac ──▶ ardia.dev/_ch/ (read-only ClickHouse user)   ardia.dev/_re
     covers an icon the page script failed to fetch, which reads as `icon_requested` true with `icon_sent` false),
     `icon_error_code`, `error_domain`, `error_code` (macOS's own), `threw`, `error_type` (when it threw), and
     `via_shim` (always true: only notifications that came through the page script are posted by the app).
-  - `settings_snapshot` adds `setting_app_icon` / `default_app_icon`.
+  - `settings_snapshot` adds `setting_app_icon` / `default_app_icon`, and `app_icon_on_bundle` (`default`, `picked`, `missing`, or `other` for an icon the user set in Finder): whether Finder shows the pick on the app bundle (#4819).
   - The context is saved in `telemetry.json` (`context`) every 10 minutes and 3 s after launch while sharing is on
     (the last 12 samples also stay in memory), and cleared when sharing is turned off or a profile is deleted. It's
     sent only with a crash report or an unclean launch. Turning sharing off also drops uncounted tab presses.

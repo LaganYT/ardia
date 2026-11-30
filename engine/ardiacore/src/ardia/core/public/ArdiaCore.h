@@ -48,6 +48,8 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)engine:(ArdiaCoreEngine*)engine
     castRoutes:(NSArray<NSDictionary<NSString*, NSString*>*>*)routes
        profile:(ArdiaCoreProfile*)profile;
+@optional
+- (int)engineDidAcquireProfileAtPath:(NSString*)userDataDir;
 @end
 
 ARDIACORE_EXPORT
@@ -56,6 +58,7 @@ ARDIACORE_EXPORT
               argv:(const char* _Nonnull* _Nonnull)argv
           delegate:(id<ArdiaCoreEngineDelegate>)delegate;
 @property(class, readonly, nullable) ArdiaCoreEngine* sharedEngine;
+@property(class, readonly) BOOL reportsProfileAcquisition;
 
 @property(readonly) ArdiaCoreProfile* defaultProfile;
 - (void)loadProfile:(NSString*)directoryName
@@ -263,6 +266,8 @@ ARDIACORE_EXPORT
 - (void)tab:(ArdiaCoreTab*)tab didBlockRequests:(int)count lastURL:(NSString*)url;
 - (NSArray<NSDictionary<NSString*, NSString*>*>*)tab:(ArdiaCoreTab*)tab
                          contextMenuItemsForSelection:(NSString*)text;
+- (NSArray<NSDictionary<NSString*, NSString*>*>*)tab:(ArdiaCoreTab*)tab
+                              contextMenuItemsForPage:(NSString*)url;
 - (void)tab:(ArdiaCoreTab*)tab
     contextMenuCommand:(NSString*)itemId
                   text:(NSString*)selection
@@ -315,12 +320,15 @@ ARDIACORE_EXPORT
 @property(readonly) BOOL committedInitial;
 - (nullable id)suppressInput;
 - (void)closeNow;
+@property(readonly) BOOL asksBeforeLeaving;
+- (void)askBeforeLeaving:(void (^)(BOOL leave))answer;
 @property(nonatomic) BOOL temporary;
 - (void)setTemporarySource:(nullable ArdiaCoreTab*)source;
 - (void)deliverHeldPageMessages;
 @property(readonly) NSDictionary<NSString*, id>* securityInfo;
 - (BOOL)discard;
 - (NSArray<NSNumber*>*)sleepIfHiddenFor:(NSTimeInterval)seconds;
+- (NSArray<NSNumber*>*)sleepIfUnusedFor:(NSTimeInterval)seconds;
 @property(readonly) BOOL discarded;
 - (BOOL)unloadKeepingHistory;
 @property(readonly, nullable) NSString* discardReason;

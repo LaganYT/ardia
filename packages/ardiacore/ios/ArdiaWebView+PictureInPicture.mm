@@ -111,10 +111,10 @@ BOOL TracingPictureInPicture() {
 
 - (void)notePictureInPictureSight:(NSString *)what {
   ardia_host::NoteFocusChange(
-      [NSString stringWithFormat:@"pip %@ seenByUser=%d seenNow=%d visible=%d appActive=%d key=%d autoActive=%d inPip=%d", what,
+      [NSString stringWithFormat:@"pip %@ seenByUser=%d seenNow=%d visible=%d appActive=%d key=%d autoActive=%d inPip=%d held=%d", what,
                                  _reports.seenByUser, self.seenByUser, _visible, NSApp.isActive,
                                  self.window.isKeyWindow, _reports.autoPictureInPictureActive,
-                                 _reports.inPictureInPicture],
+                                 _reports.inPictureInPicture, _reports.autoPictureInPictureHold.held],
       self.window);
 }
 
@@ -194,6 +194,7 @@ BOOL TracingPictureInPicture() {
 }
 
 - (BOOL)playsForAutoPictureInPicture {
+  if (_reports.autoPictureInPictureHold.held) return NO;
   NSDictionary *np = _reports.nowPlaying.selected;
   return _autoPictureInPicture && ([np[@"playbackState"] isEqual:@"playing"] || _reports.capturing);
 }
@@ -268,6 +269,15 @@ BOOL TracingPictureInPicture() {
   [_tab exitPictureInPicture];
 }
 
+- (void)holdAutoPictureInPictureAfterEnd:(BOOL)appAsked {
+  if (!_reports.autoPictureInPictureHold.ended(appAsked, self.seenByUser)) return;
+  [self notePictureInPictureSight:@"held until back"];
+  [self traceAutoPictureInPicture:@"app: closed while the user was away, held until they are back on the tab"];
+  [self emit:@"autoPictureInPictureKept" payload:[ArdiaConsentStamp.begin onto:@{@"reason" : @"closedWhileAway"}]];
+  __weak ArdiaWebView *weakSelf = self;
+  dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf autoPictureInPictureInputsChanged]; });
+}
+
 - (void)tab:(ArdiaCoreTab *)tab didChangePictureInPicture:(NSDictionary<NSString *, id> *)state {
   ArdiaConsentStamp *stamp = _pictureInPictureRequestStamp ?: ArdiaConsentStamp.begin;
   if ([state[@"active"] boolValue]) _pictureInPictureRequestStamp = nil;
@@ -278,16 +288,15 @@ BOOL TracingPictureInPicture() {
                          active ? @"-" : state[@"closedBy"] ?: @"unknown", active ? _reports.autoPictureInPictureActive : [state[@"auto"] boolValue], NSApp.isActive, _reports.seenByUser);
   if (!active) {
     ardia_pip::RefreshPinchesFromOtherApps();
-    ardia_pip::ForgetSavedSize();
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
       ardia_pip::RefreshPinchesFromOtherApps();
-      ardia_pip::ForgetSavedSize();
     });
   }
   if (!active && state[@"closedBy"]) {
     payload[@"closedBy"] = state[@"closedBy"];
     payload[@"auto"] = @([state[@"auto"] boolValue]);
   }
+  if (!active && _reports.inPictureInPicture) [self holdAutoPictureInPictureAfterEnd:[state[@"closedBy"] isEqual:@"app"]];
   if (![state[@"kind"] isEqual:@"document"]) {
     if (!active && !_reports.inPictureInPicture) return;
     _reports.inPictureInPicture = active;

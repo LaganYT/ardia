@@ -46,7 +46,6 @@ fn tile(favicon: Option<&RgbaImage>, side: u32) -> Option<RgbaImage> {
     let inset = size * TILE_INSET;
     let tile = Rect::from_xywh(inset, inset, size - inset * 2.0, size - inset * 2.0)?;
     let mut paint = Paint::default();
-    paint.anti_alias = true;
     let shade = if favicon.is_some() { 0.97 } else { 0.36 };
     paint.set_color(Color::from_rgba(shade, shade, shade, 1.0)?);
     pixmap.fill_path(
@@ -98,7 +97,6 @@ fn rounded(rect: Rect, radius: f32) -> Option<resvg::tiny_skia::Path> {
 
 fn globe(pixmap: &mut Pixmap, size: f32) -> Option<()> {
     let mut paint = Paint::default();
-    paint.anti_alias = true;
     paint.set_color(Color::WHITE);
     let stroke = Stroke {
         width: size * 0.035,

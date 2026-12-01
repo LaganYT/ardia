@@ -1543,6 +1543,18 @@ mod tests {
                 .iter()
                 .any(|(command, _, keys)| command == "newTab" && keys == "cmd-t")
         );
+        for keys in ["cmd-r", "f5"] {
+            assert!(
+                keyed
+                    .iter()
+                    .any(|(command, _, bound)| command == "reload" && bound == keys),
+                "{keys} reloads"
+            );
+        }
+        assert_eq!(
+            native::keystroke(&shortcut("\u{F708}", Modifiers::NONE)).as_deref(),
+            Some("f5")
+        );
         assert!(
             keyed
                 .iter()

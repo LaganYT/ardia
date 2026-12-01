@@ -3,7 +3,7 @@ import type { LayoutChangeEvent } from "react-native";
 import { markHoverProps } from "../../lib/hoverMarks";
 import { currentWindow } from "../../state/browser/current";
 import { PageProfileContext, useSettings, useWindow } from "../../state/browser/hooks";
-import { cardTargetFor, cardTargetNow } from "../../state/sidebar/cardTarget";
+import { cardTargetFor, cardTargetNow, noteSkippedHoverPlayer } from "../../state/sidebar/cardTarget";
 import {
   cardEntered,
   cardLaidOut,
@@ -20,9 +20,27 @@ import {
   type HoverPointerEvent,
 } from "../../state/sidebar/hover";
 import type { Target } from "../../state/sidebar/sidebarUi";
-import { useMedia, usePinnedWithMediaControls } from "../../state/media/media";
+import { useShowsMiniPlayer } from "../../state/media/media";
 
-export const FoldedAway = createContext(false);
+export type AwaySource = { away: () => boolean; subscribe: (changed: () => void) => () => void };
+
+const NEVER_AWAY: AwaySource = { away: () => false, subscribe: () => () => {} };
+
+export const FoldedAway = createContext<AwaySource>(NEVER_AWAY);
+
+function useAwayChanges(source: AwaySource, changed: (away: boolean) => void) {
+  const latest = useRef(changed);
+  latest.current = changed;
+  useEffect(() => {
+    let was = source.away();
+    return source.subscribe(() => {
+      const now = source.away();
+      if (now === was) return;
+      was = now;
+      latest.current(now);
+    });
+  }, [source]);
+}
 
 export const cardHoverProps = {
   onMouseEnter: cardEntered,
@@ -33,12 +51,8 @@ export const cardHoverProps = {
 export function useCardTarget<T extends Target>(target: T | null): T | null {
   const cards = useSettings((s) => s.showTabHoverMenu);
   const playerTab = !cards && target?.kind === "tab" ? target.id : undefined;
-  const pinned = usePinnedWithMediaControls(playerTab);
-  const playing = useMedia((m) => {
-    const session = playerTab ? m.sessions[playerTab] : undefined;
-    return !!session && session.controllable && session.playbackState !== "none" && !!(session.title || session.artwork);
-  });
-  return cardTargetFor(target, cards, pinned && playing);
+  const player = useShowsMiniPlayer(playerTab);
+  return cardTargetFor(target, cards, player);
 }
 
 
@@ -97,7 +111,9 @@ export function useRowHoverCell(windowId: string, rowTarget: Target | null) {
   const away = useContext(FoldedAway);
   const latest = useRef({ windowId, rowTarget, page, away });
   latest.current = { windowId, rowTarget, page, away };
+  const isAway = () => latest.current.away.away();
   const entered = useRef<Target | null>(null);
+  const pointed = useRef<Target | null>(null);
   const inside = useRef<HoverPointerEvent | null>(null);
   const [row] = useState(() => ({}));
   const onCurrentPage = () => {
@@ -105,16 +121,18 @@ export function useRowHoverCell(windowId: string, rowTarget: Target | null) {
     return !page || currentWindow(windowId)?.profileId === page;
   };
   const [enterRow] = useState(() => (event?: HoverPointerEvent) => {
-    if (!onCurrentPage() || latest.current.away) return;
+    if (!onCurrentPage() || isAway()) return;
     const windowId = latest.current.windowId;
     const target = cardTargetNow(latest.current.rowTarget);
     entered.current = target;
+    pointed.current = latest.current.rowTarget;
     if (holdEnterWhileScrolling(windowId, row, () => inside.current && enterRow(inside.current))) return;
+    noteSkippedHoverPlayer(latest.current.rowTarget);
     watchCovered(windowId, refresh, true);
     const enter = () => {
-      if (latest.current.away) return;
+      if (isAway()) return;
       setHovered(true);
-      rowShown(windowId, target);
+      rowShown(windowId, target, pointed.current);
     };
     rowEntered(windowId, target, event, enter, () => setHovered(true));
   });
@@ -130,28 +148,27 @@ export function useRowHoverCell(windowId: string, rowTarget: Target | null) {
         if (dropHeldEnter(windowId, row)) return;
         setHovered(false);
         watchCovered(windowId, refresh, false);
-        rowLeft(windowId, entered.current, event, onCurrentPage());
+        rowLeft(windowId, entered.current, event, onCurrentPage(), pointed.current);
       },
     }),
   );
-  const shownAway = useRef(away);
-  useEffect(() => {
-    if (shownAway.current === away) return;
-    shownAway.current = away;
-    if (!away) {
+  useAwayChanges(away, (now) => {
+    if (!now) {
       if (inside.current) enterRow(inside.current);
       return;
     }
     const { windowId, rowTarget } = latest.current;
+    const target = rowTarget ?? pointed.current;
     setHovered(false);
     watchCovered(windowId, refresh, false);
-    if (rowTarget) releaseAnchor(windowId, rowTarget.id);
-  }, [away]);
+    if (target) releaseAnchor(windowId, target.id);
+  });
   useEffect(
     () => () => {
       const { windowId, rowTarget } = latest.current;
+      const target = rowTarget ?? pointed.current;
       watchCovered(windowId, refresh, false);
-      if (rowTarget) releaseAnchor(windowId, rowTarget.id);
+      if (target) releaseAnchor(windowId, target.id);
     },
     [],
   );
@@ -163,6 +180,7 @@ export function useGroupHover(windowId: string, groupId: string) {
   const [, refresh] = useReducer((n: number) => n + 1, 0);
   const page = useContext(PageProfileContext);
   const away = useContext(FoldedAway);
+  useAwayChanges(away, refresh);
   const onPage = useWindow(windowId, (w) => !page || w?.profileId === page);
   const windowRef = useRef(windowId);
   windowRef.current = windowId;
@@ -181,7 +199,7 @@ export function useGroupHover(windowId: string, groupId: string) {
     watchCovered(windowId, refresh, true);
     return () => watchCovered(windowId, refresh, false);
   }, [windowId]);
-  const hovered = inside && onPage && !away && !rowsCovered(windowId);
+  const hovered = inside && onPage && !away.away() && !rowsCovered(windowId);
   useEffect(() => {
     if (!hovered) return;
     setGroupPointed(groupId, true);

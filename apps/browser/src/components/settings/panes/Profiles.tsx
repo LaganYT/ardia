@@ -33,6 +33,7 @@ import { PasswordsPage, PasswordsSection } from "./ProfilePasswords";
 import { AddressesPage, CardsPage } from "./ProfileAutofill";
 import { ExtensionPage, ExtensionsSection } from "./ProfileExtensions";
 import { SitePage, SitesPage } from "./SiteSettings";
+import { homeRelative } from "../../../lib/homePath";
 
 export function ProfilesPane({ profileId: chosen, detail }: SettingsPlace) {
   const profileId = useSelectedProfile(chosen);
@@ -51,7 +52,6 @@ export function ProfilesPane({ profileId: chosen, detail }: SettingsPlace) {
 function ProfileOverview({ profileId }: { profileId: string }) {
   return (
     <View>
-      <AllProfilesSection />
       <Anchor id="profiles.profiles" keep shape="card">
         <ProfileBar selectedId={profileId} />
       </Anchor>
@@ -62,6 +62,7 @@ function ProfileOverview({ profileId }: { profileId: string }) {
         <ExtensionsSection profileId={profileId} />
         <DataSection profileId={profileId} />
       </View>
+      <AllProfilesSection />
     </View>
   );
 }
@@ -88,6 +89,7 @@ function AllProfilesSection() {
           />
         </Row>
         <SettingToggle anchor="profiles.showProfileDots" />
+        <SettingToggle anchor="profiles.mouseButtonsSwitchProfiles" />
         <Row
           anchor="profiles.shareTopApps"
           description={shareable.length ? "For profiles that share data: the same Top Apps, one live page each." : "For profiles that share data with another. None do yet."}
@@ -126,8 +128,6 @@ function iconTitle(icon: string | null): string {
   if (symbol) return PROFILE_SYMBOLS.find((s) => s.name === symbol)?.title ?? "Symbol";
   return icon ?? "None";
 }
-
-const homeRelative = (path: string) => path.replace(/^\/Users\/[^/]+(?=\/|$)/, "~");
 
 function ThisProfileSection({ profileId }: { profileId: string }) {
   const profile = useProfile(profileId, (p) => p);

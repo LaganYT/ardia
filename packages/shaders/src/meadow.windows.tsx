@@ -3,7 +3,7 @@ import { useState, type ComponentType } from "react";
 import { Image, StyleSheet, View, type ImageSourcePropType, type LayoutChangeEvent } from "react-native";
 import type { MeadowIntroEvent, MeadowProps } from "./index";
 import { nearestPoster as nearestOf, posterFrame } from "./meadowPage/posters";
-import posters from "../ios/Meadow/posters.json";
+import posters from "../assets/meadow/posters.json";
 
 type Poster = (typeof posters)[number];
 type Size = { width: number; height: number };
@@ -15,9 +15,9 @@ const DAWN: Record<string, ImageSourcePropType> = {
   "dawn-mid-1600.webp": require("../windows/meadow/dawn-mid-1600.jpg"),
 };
 
-export const WINDOWS_POSTERS = posters.filter((p) => p.state === "dawn" && Object.hasOwn(DAWN, p.file));
+const WINDOWS_POSTERS = posters.filter((p) => p.state === "dawn" && Object.hasOwn(DAWN, p.file));
 
-export const nearestPoster = (aspect: number): Poster | null => nearestOf(WINDOWS_POSTERS, aspect);
+const nearestPoster = (aspect: number): Poster | null => nearestOf(WINDOWS_POSTERS, aspect);
 
 export { posterFrame };
 

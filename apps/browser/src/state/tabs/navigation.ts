@@ -17,10 +17,11 @@ import { adoptedPage, IDLE } from "./pageSession";
 import { isPeekTab } from "../peek/peek";
 import { dismissPeek } from "../peek/actions";
 import { liveOf } from "./tabLive";
+import { dropTypedLoad } from "../omnibox/typedRedirects";
 
 const store = () => useBrowser.getState();
 
-export function backClosesTab(s: BrowserState, tabId: string): boolean {
+function backClosesTab(s: BrowserState, tabId: string): boolean {
   const tab = s.tabs[tabId];
   if (!tab?.openerId) return false;
   if (!isPeekTab(s, tabId) && tab.linkOpenerId !== tab.openerId) return false;
@@ -67,6 +68,7 @@ export async function goBackAsking(tabId: string, mayAct: () => boolean = () => 
 }
 
 function goBackHere(tabId: string) {
+  dropTypedLoad(tabId);
   if (liveOf(tabId).canGoBack) return void webviews.get(tabId)?.goBack();
   if (pageOf(tabId).backToNewTab) return showNewTab(tabId);
   if (backClosesTab(store(), tabId)) {
@@ -100,6 +102,7 @@ function goForwardHere(tabId: string): boolean {
   }
   const page = webviews.get(tabId);
   if (!page) return false;
+  dropTypedLoad(tabId);
   void page.goForward();
   return true;
 }

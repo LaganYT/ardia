@@ -1,6 +1,6 @@
 import { favicons } from "@ardia/phone-native";
 import { requireOptionalNativeModule } from "expo-modules-core";
-import { memo, useEffect, useMemo, useState } from "react";
+import { createContext, memo, useContext, useEffect, useMemo, useState } from "react";
 import { Image, StyleSheet, Text, View } from "react-native";
 import { FAVICON_USER_AGENT, faviconCandidates, firstUsable, monogram, type FaviconBacking, type FaviconLookResult } from "../../lib/favicon";
 import { linearGradientCss } from "../../lib/gradient";
@@ -9,6 +9,7 @@ import { useTheme } from "./theme";
 import { faviconInk, faviconLayout, smoothCorners } from "./tokens";
 
 const failedIcons = new Set<string>();
+const settledAnswers = new Map<string, Chosen>();
 const looks = new Map<string, Promise<FaviconLookResult>>();
 const readsLooks = requireOptionalNativeModule("ArdiaPhoneFavicons") !== null;
 
@@ -22,30 +23,44 @@ function lookOf(url: string, dark: boolean): Promise<FaviconLookResult> {
   return found;
 }
 
+export const FaviconLoading = createContext(true);
+
 type Props = { iconUrl: string | null; pageUrl: string | null; size: number };
 
 type Chosen = { url: string; backing: FaviconBacking } | "none" | null;
 
 export const Favicon = memo(function Favicon({ iconUrl, pageUrl, size }: Props) {
   const dark = useTheme().dark;
+  const loads = useContext(FaviconLoading);
   const [failures, setFailures] = useState(0);
   const candidates = useMemo(() => faviconCandidates(iconUrl, pageUrl).filter((url) => !failedIcons.has(url)), [iconUrl, pageUrl, failures]);
   const asked = `${dark ? "d" : "l"}|${candidates.join(" ")}`;
   const [answer, setAnswer] = useState<{ asked: string; chosen: Chosen }>({ asked: "", chosen: null });
+  const chosen = answer.asked === asked ? answer.chosen : (settledAnswers.get(asked) ?? null);
   useEffect(() => {
+    const settled = settledAnswers.get(asked);
+    if (settled !== undefined) {
+      if (settled !== chosen) setAnswer({ asked, chosen: settled });
+      return;
+    }
+    if (!loads) return;
     if (!readsLooks) {
-      setAnswer({ asked, chosen: candidates[0] ? { url: candidates[0], backing: null } : "none" });
+      const chosen: Chosen = candidates[0] ? { url: candidates[0], backing: null } : "none";
+      settledAnswers.set(asked, chosen);
+      setAnswer({ asked, chosen });
       return;
     }
     let live = true;
-    void firstUsable(candidates, (url) => lookOf(url, dark)).then((found) => {
-      if (live) setAnswer({ asked, chosen: found ?? "none" });
+    void firstUsable(candidates, (url) => lookOf(url, dark), () => live).then((found) => {
+      if (!live) return;
+      const chosen: Chosen = found ?? "none";
+      settledAnswers.set(asked, chosen);
+      setAnswer({ asked, chosen });
     });
     return () => {
       live = false;
     };
-  }, [asked]);
-  const chosen = answer.asked === asked ? answer.chosen : null;
+  }, [asked, loads]);
   const corner = size * faviconLayout.cornerShare;
   if (!chosen || chosen === "none") return <MonogramTile pageUrl={pageUrl} size={size} corner={corner} />;
   const plate = chosen.backing ? (chosen.backing === "light" ? faviconInk.lightPlate : faviconInk.darkPlate) : null;

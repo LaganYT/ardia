@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, posix, relative } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -75,15 +76,23 @@ function filesUnder(dir, pick) {
 
 const REPO_PATH = /['"`](?:\.\.\/)*((?:apps|packages|engine|docs|infra|\.claude)\/[A-Za-z0-9_.@/-]+)['"`]/g;
 
-function repoPathsNamedIn(files) {
+function repoPathsNamedIn(files, root = REPO) {
   const named = new Set();
   for (const file of files) {
-    for (const [, path] of readFileSync(join(REPO, file), "utf8").matchAll(REPO_PATH)) {
+    for (const [, path] of readFileSync(join(root, file), "utf8").matchAll(REPO_PATH)) {
       const clean = path.replace(/\/+$/, "");
-      if (existsSync(join(REPO, clean))) named.add(statSync(join(REPO, clean)).isDirectory() ? `${clean}/` : clean);
+      if (clean.split("/").includes("node_modules")) continue;
+      if (existsSync(join(root, clean))) named.add(statSync(join(root, clean)).isDirectory() ? `${clean}/` : clean);
     }
   }
   return [...named].sort();
+}
+
+function assertRepoJobStartsOnNamedPaths(repo, files, root = REPO) {
+  for (const path of repoPathsNamedIn(files, root)) {
+    const probe = path.endsWith("/") ? `${path}any` : path;
+    assert.ok(matched(repo, probe), `a change to ${path}, which a root test names, runs the repository job`);
+  }
 }
 
 const IMPORT = /(?:from\s+|import\s*\(\s*)["'](\.{1,2}\/[^"']+)["']/g;
@@ -107,35 +116,44 @@ function relativeImports(entries) {
 test("Checks starts on the paths its jobs read, the same on pull requests and on main", () => {
   const text = workflow("checks.yml");
   const filters = changeFilters(text);
-  assert.deepEqual(Object.keys(filters).sort(), ["browser", "code", "repo"]);
+  assert.deepEqual(Object.keys(filters).sort(), ["browser", "code", "phone", "repo"]);
   assertTriggersMatchFilters(triggerPaths(text, "pull_request"), filters, ".github/workflows/checks.yml");
   assert.match(text, /^  push:\n    branches: \[main\]\n    paths: \*inputs$/m);
 });
 
 test("every Checks job runs when its filter matches, when the filter can't tell and when the changes job fails", () => {
   const text = workflow("checks.yml");
-  for (const name of ["code", "browser", "repo"]) {
+  for (const name of ["code", "browser", "repo", "phone"]) {
     const fallback = `      ${name}: \${{ steps.filter.outcome != 'success' || steps.filter.outputs.${name} == 'true' }}`;
     assert.ok(text.includes(fallback), `${name} falls back to running`);
   }
   const jobs = text.split(/\n  (?=[a-z0-9-]+:\n)/).slice(1);
   const downstream = jobs.filter((job) => /\n    needs: changes\n/.test(job));
-  assert.equal(downstream.length, 3, "three jobs wait on the changes job");
+  assert.equal(downstream.length, 4, "four jobs wait on the changes job");
   for (const job of downstream) {
     const name = job.match(/^[a-z0-9-]+/)[0];
     assert.match(
       job,
-      /\n    if: \$\{\{ !cancelled\(\) && \(needs\.changes\.result != 'success' \|\| needs\.changes\.outputs\.(code|browser|repo) == 'true'\) \}\}\n/,
+      /\n    if: \$\{\{ !cancelled\(\) && \(needs\.changes\.result != 'success' \|\| needs\.changes\.outputs\.(code|browser|repo|phone) == 'true'\) \}\}\n/,
       `${name} runs when the changes job failed or timed out`,
     );
     assert.match(
       job,
-      /\n    concurrency:\n      group: checks-(code|browser-\$\{\{ matrix\.shard \}\}|repo)-\$\{\{ github\.ref \}\}\n      cancel-in-progress: true\n/,
+      /\n    concurrency:\n      group: checks-(code|browser-\$\{\{ matrix\.shard \}\}|repo|phone)-\$\{\{ github\.ref \}\}\n      cancel-in-progress: true\n/,
       `${name} cancels only superseded runs of the same job on main`,
     );
   }
   assert.match(text, /\nconcurrency:\n  group: checks-\$\{\{ github\.event_name == 'pull_request' && github\.ref \|\| github\.run_id \}\}\n  cancel-in-progress: true\n/);
   assert.match(text, /- id: filter\n        if: github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.changed_files < 3000\n        continue-on-error: true\n/);
+});
+
+test("Checks runs every phone test script: the typecheck and the node tests", () => {
+  const scripts = JSON.parse(readFileSync(join(REPO, "apps/phone/package.json"), "utf8")).scripts;
+  assert.match(scripts.test, /^node --no-warnings --test /, "the phone's test script is its node tests");
+  const text = workflow("checks.yml");
+  const job = (name) => text.split(/\n  (?=[a-z0-9-]+:\n)/).find((block) => block.startsWith(`${name}:\n`));
+  assert.match(job("phone"), /\n        run: pnpm run typecheck\n/);
+  assert.match(job("phone"), /\n        run: pnpm test\n/);
 });
 
 test("Checks' code filter covers every site file the meadow check builds from", () => {
@@ -150,7 +168,7 @@ test("Checks' code filter covers every site file the meadow check builds from", 
 });
 
 test("Linux starts on every repository file its fixture suites read", () => {
-  const suites = ["engine/ardiacore-linux/tests", "engine/patches/build/tests", "engine/chromium/src/chrome/browser/ardia/tests", "scripts/linux", "apps/linux/scripts"];
+  const suites = ["engine/ardiacore-linux/tests", "engine/patches/build/tests", "engine/chromium/src/chrome/browser/ardia/tests", "scripts/linux", "apps/desktop/scripts"];
   const files = suites.flatMap((dir) => filesUnder(dir, (name) => /\.(?:py|mjs|sh)$/.test(name)));
   const triggers = triggerPaths(workflow("linux.yml"), "pull_request");
   const named = repoPathsNamedIn(files);
@@ -173,9 +191,21 @@ test("the repository job starts on every test test:root runs and every repositor
   });
   assert.ok(runs.length > 10, "test:root still finds its tests");
   for (const path of runs) assert.ok(matched(repo, path), `a change to ${path} runs the repository job`);
-  for (const path of repoPathsNamedIn(runs)) {
-    const probe = path.endsWith("/") ? `${path}any` : path;
-    assert.ok(matched(repo, probe), `a change to ${path}, which a root test names, runs the repository job`);
+  assertRepoJobStartsOnNamedPaths(repo, runs);
+});
+
+test("the repository job isn't asked to start on a folder an install adds under a path a root test names", () => {
+  const root = mkdtempSync(join(tmpdir(), "workflow-paths-"));
+  try {
+    mkdirSync(join(root, "apps/desktop/node_modules/real"), { recursive: true });
+    mkdirSync(join(root, "apps/desktop/scripts"), { recursive: true });
+    writeFileSync(join(root, "apps/desktop/scripts/host-tests.mjs"), "");
+    writeFileSync(join(root, "named.test.mjs"), 'const files = ["apps/desktop/node_modules", "apps/desktop/node_modules/real", "apps/desktop/scripts/host-tests.mjs"];\n');
+    const repo = changeFilters(workflow("checks.yml")).repo;
+    assertRepoJobStartsOnNamedPaths(repo, ["named.test.mjs"], root);
+    assert.deepEqual(repoPathsNamedIn(["named.test.mjs"], root), ["apps/desktop/scripts/host-tests.mjs"]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 
@@ -185,6 +215,20 @@ test("the repository job starts on the parity doc, the promises lock and every t
   const cited = citations(readFileSync(join(REPO, DOC), "utf8")).found.map((citation) => citation.file);
   assert.ok(locked.length > 50 && cited.length > 50, "the lock and the doc still name their tests");
   for (const path of [DOC, LOCK, ...locked, ...cited]) assert.ok(matched(repo, path), `a change to ${path} runs the repository job`);
+});
+
+test("the conventions check runs on every pull request and push to main, with no paths filter and no install", () => {
+  const text = workflow("conventions.yml");
+  assert.match(text, /^on:\n  pull_request:\n  push:\n    branches: \[main\]\n\n/m, "no paths filter, so a file in a new folder is checked too");
+  assert.match(text, /\n        run: node apps\/browser\/src\/conventions\.test\.mjs\n/);
+  assert.doesNotMatch(text, /pnpm install|npm ci|paths:/);
+});
+
+test("the weekly expiry run lists skips past their date in its summary, without an install", () => {
+  const text = workflow("expiring-skips.yml");
+  assert.match(text, /^  schedule:\n    - cron: "[^"]+"\n  workflow_dispatch:\n/m);
+  assert.match(text, /\n        run: node apps\/browser\/src\/conventions\.test\.mjs --expired --summary "\$GITHUB_STEP_SUMMARY"\n/);
+  assert.doesNotMatch(text, /pnpm install|npm ci/);
 });
 
 test("Deploy starts on main only for the paths one of its services deploys from", () => {

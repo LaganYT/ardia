@@ -50,6 +50,11 @@ store but through `storeAction` wrappers in each domain's `actions.ts` (`newTab`
   holds each such profile's previous pins in parked-pins shape, without merging pins of the same page. To restore, merge
   the entry's tabs, groups and splits whose ids `parkedPins[profileId]` doesn't have yet; never replace newer parked pins.
   The next window showing the profile adopts them.
+  The whole session also has immutable daily backups (`session-backup-<ms>.json`, the 7 newest kept) and pre-migration
+  snapshots (`session-premigration-<ms>.json`, the 3 newest kept), and a damaged `session.json`
+  is copied aside and the newest backup restored before anything is saved over it (`state/session/sessionSafety.ts`,
+  docs/conventions.md). A `session.json` from a newer build is never written; an older build saves to
+  `session-older-build-v<version>.json` instead, outside the daily backups.
 - Pins are per profile in every window (state/pins/pinMirror.ts): each regular window showing a profile holds its own copy
   (a Tab, a TabGroup) of every pinned tile and pinned group, linked by `pinKey` (unset on the first copy, whose id is
   the key; `pinKeyOf`). A store listener (`mirrorPins`) carries a change of one window's pinned section to the others
@@ -105,7 +110,8 @@ store but through `storeAction` wrappers in each domain's `actions.ts` (`newTab`
   `settings.mutedSites`; a private window's mutes stay in `privateSiteMutes[windowId]`, in memory; a tab is silent if either is on, `isSilenced` in state/tabs/mute.ts), `groupTabs` (pinned by default, like Dia), `moveGroup`, `duplicateGroup`, `newTabInGroup`,
   `closeGroup` → `closedGroups` (History › Recently Closed Groups; `restoreClosed` takes their ids), `moveGroupToBookmarksBar`,
   `cleanUpTabs` → `cleanedTabs` / `restoreCleaned(entryId?, windowId?)` (a private window's go to `privateCleanedTabs[windowId]`,
-  in memory, and only back into that window; read either with `cleanedTabsFor(s, windowId)`), `closeAbandonedNewTabs`. `newTab` with `openerId` + `background` (⌘-click)
+  in memory, and only back into that window; read either with `cleanedTabsFor(s, windowId)`), `clearUnpinnedTabs` and `closeDuplicateTabs` (state/pins/duplicateTabs.ts) →
+  `ClearedTabs`, put back with `undoClearTabs`, `closeAbandonedNewTabs`. `newTab` with `openerId` + `background` (⌘-click)
   joins the opener's group (`settings.cmdClickCreatesTabGroup`). Sidebar UI lives in components/sidebar/.
 - Profiles: `createProfile` (`shareWith`: share another profile's data), `updateProfile`, `deleteProfile`, `reorderProfiles`, `setDefaultProfile`.
   `deleteProfile` queues engine data no profile uses any more in `orphanedProfileData` (saved); state/profiles/profileData.ts deletes it
@@ -143,7 +149,7 @@ Subscribe rows by id with narrow selectors so progress events don't re-render ev
   a domain's reader, never `getState()` in a component.
 - Profile colours that state needs (menu swatches, the launch backdrop) come from a resolver App.tsx provides
   (state/profiles/looks.ts), so state never imports components/ui.
-- Menu commands: state/commands/commands.ts (JS) + packages/shell/ios/MainMenu.swift (native menu bar).
+- Menu commands: state/commands/commands.ts (the shared UI; the Mac's menu bar is `crates/ardia-app/src/app_commands.rs`).
 - Tests: `pnpm --filter @ardia/browser test` (`docs/testing.md`).
 
 ## Native events (platform/nativeEvents.ts)
@@ -171,7 +177,7 @@ the active one, pins (and groups, once the engine reports them). JS never writes
 caused a report: it sends commands with ids, the engine commits them in Chrome, and every change comes back as one
 ordered transaction that names its cause. There are no echo windows, timers or "was that us" flags.
 
-**The engine contract** (`@ardia/ardiacore`; ArdiaCore implements it in `packages/ardiacore/ios/ArdiaTabStrip.mm`):
+**The engine contract** (`@ardia/ardiacore`; the desktop hosts implement it):
 - `sendTabStripCommand(command): number` sends a command and returns its id (unique for the app's lifetime, also
   across JS reloads). Commands:
   - `{ op: "activate", strip, key }`: make that tab the strip's active tab.
@@ -268,11 +274,9 @@ ordered transaction that names its cause. There are no echo windows, timers or "
   `ac.syncSheets` (components/dev/devHarness.ts).
 
 ## Dev tooling (DEV builds)
-- LogBox is disabled (its shadows crash react-native-macos); console errors/warnings go to
-  `$ARDIA_DATA_DIR/dev-console.log`.
 - components/dev/devHarness.ts runs `$ARDIA_DATA_DIR/dev-eval.js` against the store — use it to drive a running instance.
 - Menus per instance: scratchpad `axmenus` tool (System Events confuses instances sharing a bundle id).
-- Swipes (layout/SwipeOverlay, layout/ProfileSwipe, packages/ardiacore/ios/ArdiaSwipe.mm): `globalThis.acSwipe.pane(tabId).devSimulate(steps, { ignorePreference: true })`
+- Swipes (layout/SwipeOverlay, layout/ProfileSwipe): `globalThis.acSwipe.pane(tabId).devSimulate(steps, { ignorePreference: true })`
   and `.sidebar(windowId)` play synthetic trackpad gestures through the real tracker (pages scroll and ack for real); `acSwipe.history` opens the back/forward list.
 
 ## Internal pages, Settings, Import (components/pages, settings, import)

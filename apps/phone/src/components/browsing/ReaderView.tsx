@@ -5,6 +5,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useSystemBars } from "../../state/app/systemBars";
 import { closeReader, readableContent, setReaderSerif, setReaderStep, setReaderTheme, type ReadableContent } from "../../state/page/actions";
 import { useReaderSettings } from "../../state/page/hooks";
+import { useTab } from "../../state/tabs/hooks";
 import { useDarkScheme } from "../../state/settings/appearance";
 import {
   clampReaderStep,
@@ -18,7 +19,7 @@ import {
 } from "../../state/page/pagePrompts";
 import { copy } from "../../lib/platformCopy";
 import { dismissWords, ELLIPSIS } from "../../lib/sharedWords";
-import { ChromeSurface, EmptyState, font, LoadingState, motionAliases, readerInk, readerLayout, smoothCorners, space, tabsMotion, TextSizeGlyph, useDesign, useModalOverlay, usePressStyle, useReduceMotion, type MenuItem } from "../ui";
+import { ChromeSurface, PlateInk, PlateText, EmptyState, FrostSource, GlassSource, font, LoadingState, motionAliases, readerInk, readerLayout, smoothCorners, space, tabsMotion, TextSizeGlyph, useDesign, useModalOverlay, usePressStyle, useReduceMotion, type MenuItem } from "../ui";
 import { MaterialIconAction, MaterialTopBar } from "../ui/MaterialTopBar";
 import { MenuTrigger } from "../ui/MenuTrigger";
 import { pageMenuOpener } from "./pageMenuOpener";
@@ -47,6 +48,7 @@ export function ReaderView({ tabId, closing = false }: { tabId: string; closing?
   const { ref: overlayRef, ...overlay } = useModalOverlay({ open: true, closing, onDismiss: closeReader, focus: material ? undefined : done, returnFocusTo: pageMenuOpener });
   const donePress = usePressStyle("text");
   const appearancePress = usePressStyle("icon");
+  const readsPrivately = useTab(tabId)?.isPrivate === true;
   const dark = useDarkScheme();
   const settings = useReaderSettings();
   const shown = readerTheme(settings.theme, dark);
@@ -84,6 +86,10 @@ export function ReaderView({ tabId, closing = false }: { tabId: string; closing?
   ];
   return (
     <Animated.View testID="readerView" entering={reduceMotion ? riseReduced : rise} exiting={reduceMotion ? fallReduced : fall} style={[StyleSheet.absoluteFill, { backgroundColor: ink.background }]}>
+      <FrostSource name={READER_FROST} style={StyleSheet.absoluteFill} pointerEvents="none" collapsable={false}>
+        <View testID="readerBackdrop" style={[StyleSheet.absoluteFill, { backgroundColor: ink.background }]} />
+      </FrostSource>
+      <GlassSource name={READER_FROST}>
       <View testID="readerOverlay" ref={overlayRef} collapsable={false} style={[styles.fill, { paddingTop: insets.top }]} {...overlay}>
       {material ? (
         <MaterialTopBar
@@ -101,11 +107,11 @@ export function ReaderView({ tabId, closing = false }: { tabId: string; closing?
       ) : (
       <View style={styles.top}>
         {load.kind === "loaded" ? (
-          <MenuTrigger items={items} trigger="tap" fixedOrder frost={null} dark={shown === "dark"} place={{ top: insets.top + readerLayout.chromeBand, left: readerLayout.chromeSide }}>
+          <MenuTrigger items={items} trigger="tap" fixedOrder frost={null} dark={shown === "dark"} previewRadius={readerLayout.chromeButton / 2} place={{ top: insets.top + readerLayout.chromeBand, left: readerLayout.chromeSide }}>
             {({ onPress }) => (
               <Pressable accessibilityRole="button" accessibilityLabel="Text Appearance" onPress={onPress} style={appearancePress}>
-                <ChromeSurface shape="circle" cornerRadius={readerLayout.chromeButton / 2} dark={shown === "dark"} style={styles.circle}>
-                  <TextSizeGlyph size={readerGlyphs.textSize} color={ink.ink} />
+                <ChromeSurface shape="circle" cornerRadius={readerLayout.chromeButton / 2} dark={shown === "dark"} privately={readsPrivately} style={styles.circle}>
+                  <PlateInk>{(plate) => <TextSizeGlyph size={readerGlyphs.textSize} color={plate.roles.label} />}</PlateInk>
                 </ChromeSurface>
               </Pressable>
             )}
@@ -113,8 +119,8 @@ export function ReaderView({ tabId, closing = false }: { tabId: string; closing?
         ) : null}
         <View style={styles.fill} />
         <Pressable ref={done} testID="readerDone" accessibilityRole="button" accessibilityLabel={dismissWords.done} onPress={closeReader} style={donePress}>
-          <ChromeSurface shape="capsule" cornerRadius={readerLayout.chromeButton / 2} dark={shown === "dark"} style={styles.capsule}>
-            <Text style={[font.body, styles.bold, { color: ink.ink }]}>{dismissWords.done}</Text>
+          <ChromeSurface shape="capsule" cornerRadius={readerLayout.chromeButton / 2} dark={shown === "dark"} privately={readsPrivately} style={styles.capsule}>
+            <PlateText style={[font.body, styles.bold]}>{dismissWords.done}</PlateText>
           </ChromeSurface>
         </Pressable>
       </View>
@@ -140,6 +146,7 @@ export function ReaderView({ tabId, closing = false }: { tabId: string; closing?
       )}
       <View style={[styles.navigationBand, { height: insets.bottom, backgroundColor: ink.background }]} pointerEvents="none" />
       </View>
+      </GlassSource>
     </Animated.View>
   );
 }
@@ -176,6 +183,7 @@ function Paragraph({ text, family, size, color }: { text: string; family: string
 const AnimatedFlatList = Animated.createAnimatedComponent(FlatList<string>);
 
 const WEB_IMAGE = /^https?:\/\//i;
+const READER_FROST = "reader";
 const NO_ARTICLE = "No Article Found";
 
 const LOADING_ARTICLE = `Loading Article${ELLIPSIS}`;

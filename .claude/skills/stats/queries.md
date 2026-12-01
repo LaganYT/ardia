@@ -99,6 +99,21 @@ SELECT variant, count() AS exposed,
 FROM exposures GROUP BY variant;
 ```
 
+## Experiment `donate-floor`
+
+```sql
+-- Exposed visitors per variant ($10 or $5 as the lowest amount), and how many clicked an amount after exposure.
+-- Money raised per variant is in Stripe: Checkout Sessions with client_reference_id donate-floor_ten or donate-floor_five.
+WITH exposures AS (
+  SELECT distinct_id, any(properties['$feature_flag_response']) AS variant, min(timestamp) AS exposed_at
+  FROM telemetry.events WHERE event = '$feature_flag_called' AND properties['$feature_flag'] = 'donate-floor' AND SITE
+  GROUP BY distinct_id)
+SELECT variant, count() AS exposed,
+       countIf(distinct_id IN (SELECT distinct_id FROM telemetry.events WHERE event = 'donate_clicked' AND properties['amount'] != '' AND SITE)) AS clicked,
+       round(100 * clicked / exposed, 1) AS pct
+FROM exposures GROUP BY variant;
+```
+
 ## App and installs
 
 ```sql
@@ -149,3 +164,54 @@ GROUP BY where, type, message, app_version ORDER BY 5 DESC LIMIT 30;
 
 `node scripts/replay.mjs --list` lists recorded sessions (`telemetry.replay_sessions`); `node scripts/replay.mjs <session>`
 plays one locally. Find the session of an event with `session_id` on `telemetry.events`.
+
+## AEO & Organic Search
+
+Run the full summary in one command with `node scripts/aeo-stats.mjs [days]` (default 30 days).
+
+```sql
+-- AI, search, and directory channels with download conversion (last 30 d; includes utm_source=chatgpt.com)
+SELECT
+  multiIf(
+    position(lower(properties['$current_url']), 'utm_source=chatgpt') > 0 OR lower(referring_domain) LIKE '%chatgpt%' OR lower(referring_domain) LIKE '%openai%', 'ChatGPT',
+    lower(referring_domain) LIKE '%perplexity%' OR position(lower(properties['$current_url']), 'utm_source=perplexity') > 0, 'Perplexity',
+    lower(referring_domain) LIKE '%claude%', 'Claude',
+    lower(referring_domain) LIKE '%gemini%', 'Gemini',
+    lower(referring_domain) LIKE '%google%', 'Google',
+    lower(referring_domain) LIKE '%duckduckgo%', 'DuckDuckGo',
+    lower(referring_domain) LIKE '%brave%', 'Brave Search',
+    lower(referring_domain) LIKE '%bing%', 'Bing',
+    lower(referring_domain) LIKE '%kagi%', 'Kagi',
+    lower(referring_domain) LIKE '%byearc%' OR lower(referring_domain) LIKE '%arclikes%' OR lower(referring_domain) LIKE '%alternativeto%' OR lower(referring_domain) LIKE '%opensourcealternatives%', 'Directories',
+    'Other'
+  ) AS channel,
+  uniqExactIf(distinct_id, event = '$pageview') AS visitors,
+  uniqExactIf(distinct_id, event = 'download_clicked') AS downloads,
+  round(100.0 * downloads / greatest(visitors, 1), 1) AS conv_pct
+FROM telemetry.events
+WHERE event IN ('$pageview', 'download_clicked') AND SITE AND timestamp > now() - INTERVAL 30 DAY
+GROUP BY channel
+ORDER BY visitors DESC;
+
+-- Non-branded landing pages: search vs AI traffic and conversion (last 30 d)
+SELECT
+  pathname,
+  uniqExactIf(distinct_id, event = '$pageview') AS visitors,
+  uniqExactIf(distinct_id, event = '$pageview' AND (lower(referring_domain) LIKE '%google%' OR lower(referring_domain) LIKE '%duckduckgo%' OR lower(referring_domain) LIKE '%bing%' OR lower(referring_domain) LIKE '%brave%' OR lower(referring_domain) LIKE '%kagi%')) AS from_search,
+  uniqExactIf(distinct_id, event = '$pageview' AND (position(lower(properties['$current_url']), 'utm_source=chatgpt') > 0 OR lower(referring_domain) LIKE '%chatgpt%' OR lower(referring_domain) LIKE '%perplexity%' OR lower(referring_domain) LIKE '%claude%' OR lower(referring_domain) LIKE '%gemini%')) AS from_ai,
+  uniqExactIf(distinct_id, event = 'download_clicked') AS downloads,
+  round(100.0 * downloads / greatest(visitors, 1), 1) AS conv_pct
+FROM telemetry.events
+WHERE event IN ('$pageview', 'download_clicked') AND SITE AND timestamp > now() - INTERVAL 30 DAY
+  AND pathname IN ('/', '/arc/', '/cli/', '/benchmarks/', '/downloads/', '/vs/dia/', '/vs/helium/', '/guides/import-from-arc/', '/try/', '/press/')
+GROUP BY pathname
+ORDER BY visitors DESC;
+
+-- AI and search crawler hits (from nginx /_bot_crawl mirror, zero PII)
+SELECT properties['bot'] AS bot, pathname, count() AS hits
+FROM telemetry.events
+WHERE event = 'bot_crawl' AND timestamp > now() - INTERVAL 14 DAY
+GROUP BY bot, pathname
+ORDER BY hits DESC
+LIMIT 40;
+```

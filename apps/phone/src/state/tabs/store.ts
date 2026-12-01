@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { newUuid } from "../../lib/ids";
 import { deletePageSnapshots, endPages, endPrivateSession, savePageState, snapshotsCommitted } from "../pages/store";
+import { forgetPrivateFailures } from "../downloads/outcomes";
 import { currentPreferences, setPreference } from "../settings/store";
 import {
   archivedBefore,
@@ -19,6 +20,7 @@ import {
 import { tabDatabase } from "../store/database";
 import type { SqlDatabase } from "../../lib/sqlDatabase";
 import { forgetPictures, forTheDatabase } from "./pictures";
+import { forgetWarmPictures } from "./warmPictures";
 import { privatePagesRefused, refuseIncognito } from "./privatePages";
 import { receiveTabs, type IncomingTab } from "./received";
 import type { AutoArchiveInterval, BrowserTab, TabPatch } from "./tabModels";
@@ -249,6 +251,7 @@ function apply(change: TabsChange, timing: WriteTiming = "now") {
   noteTabLives(data(), change);
   useTabs.setState((s) => ({ ...change.data, listing: listed ? s.listing + 1 : s.listing }));
   forgetPictures(change.remove);
+  forgetWarmPictures(change.remove);
   stageWrites(db, change);
   if (timing === "afterFrame" && change.remove.length === 0 && !change.clearArchived) flushAfterFrame();
   else flushTabWrites();
@@ -258,6 +261,7 @@ function apply(change: TabsChange, timing: WriteTiming = "now") {
   for (const id of change.endedPages) privateStates.delete(id);
   if (hadPrivate && change.data.privates.length === 0) {
     endPrivateSession();
+    forgetPrivateFailures();
     useTabs.setState({ incognito: false });
   }
 }

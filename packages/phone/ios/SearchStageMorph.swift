@@ -66,6 +66,7 @@ extension SearchStageView {
     guard let field = Self.find(nativeId: id, in: self) as? CompletingFieldView, field.window != nil else { return }
     field.focus()
     focusPending = false
+    if PhoneTestBuild.isOn { NSLog("PAGELAB time stage focused %.0f", Date().timeIntervalSince1970 * 1000) }
   }
 
   func holdReveals() {
@@ -79,7 +80,13 @@ extension SearchStageView {
   }
 
   func fadeInReveals(from base: CFTimeInterval) {
-    let fades: [(String?, CFTimeInterval)] = [(revealNativeId, Motion.stageRevealFieldDelay), (rowsRevealNativeId, Motion.stageRevealRowsDelay)]
+    if let id = revealNativeId, let field = Self.find(nativeId: id, in: self) {
+      UIView.performWithoutAnimation {
+        field.layer.removeAllAnimations()
+        field.layer.opacity = 1
+      }
+    }
+    let fades: [(String?, CFTimeInterval)] = [(rowsRevealNativeId, Motion.stageRevealRowsDelay)]
     for (id, delay) in fades {
       guard let id, let view = Self.find(nativeId: id, in: self) else { continue }
       view.restartStageOpacityFade(to: 1, after: reduceMotionNow ? 0 : delay, from: base, curve: Motion.stageRevealCurve)
@@ -103,6 +110,7 @@ struct StageMorphLook {
   var panelStyle: UIUserInterfaceStyle = .unspecified
   var classicPanel: UIColor = .secondarySystemBackground
   var classicChrome = ClassicChrome()
+  var clarity = GlassClarity.standard
 }
 
 struct StageCardPlace {
@@ -479,15 +487,20 @@ final class StageMorphView: UIView {
     self.cardSize = cardSize
     self.fieldCenter = fieldCenter
     if look.usesGlass {
-      surface = UIVisualEffectView(effect: UIGlassEffect(style: .regular))
+      let glass = LiquidGlassSurface()
+      glass.capsule = false
+      glass.followsPresentation = true
+      glass.label = "searchMorph"
+      glass.clarity = look.clarity
+      surface = glass
       classicFill = nil
     } else if look.frosted {
       let frost = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
-      frost.contentView.backgroundColor = look.classicPanel
+      frost.contentView.backgroundColor = Self.readablePanel(look.classicPanel)
       frost.clipsToBounds = true
       frost.layer.cornerCurve = .continuous
       surface = frost
-      classicFill = .systemBackground
+      classicFill = look.classicChrome.fill ?? UIColor.systemBackground
     } else {
       surface = UIView()
       surface.backgroundColor = look.classicPanel
@@ -495,7 +508,7 @@ final class StageMorphView: UIView {
       surface.layer.borderWidth = CGFloat(look.classicChrome.edgeWidth)
       surface.layer.borderColor = look.classicChrome.edge?.resolvedColor(with: edgeTraits).cgColor
       surface.layer.cornerCurve = .continuous
-      classicFill = .systemBackground
+      classicFill = look.classicChrome.fill ?? UIColor.systemBackground
     }
     super.init(frame: .zero)
     surface.layer.cornerCurve = .continuous
@@ -509,6 +522,9 @@ final class StageMorphView: UIView {
     tint.overrideUserInterfaceStyle = look.panelStyle
     tint.layer.cornerCurve = .continuous
     tint.clipsToBounds = true
+    if let glass = surface as? LiquidGlassSurface {
+      glass.presentedRadius = { [weak tint] in tint.map { $0.layer.presentation()?.cornerRadius ?? $0.layer.cornerRadius } }
+    }
     let layers = look.usesGlass ? [tint, surface, contents, faceSlot] : [surface, tint, contents, faceSlot]
     layers.forEach(addSubview)
     if let snapshot {
@@ -518,6 +534,16 @@ final class StageMorphView: UIView {
   }
 
   required init?(coder: NSCoder) { nil }
+
+  private static func readablePanel(_ panel: UIColor) -> UIColor {
+    func veiled(_ style: UIUserInterfaceStyle) -> UIColor {
+      let veil = LiquidGlassRules.materialVeil(tint: GlassInk(panel.resolvedColor(with: UITraitCollection(userInterfaceStyle: style))), dark: style == .dark)
+      return UIColor(red: veil.red, green: veil.green, blue: veil.blue, alpha: veil.alpha)
+    }
+    let light = veiled(.light)
+    let dark = veiled(.dark)
+    return UIColor { traits in traits.userInterfaceStyle == .dark ? dark : light }
+  }
 
   func carry(_ face: UIView) {
     faceSlot.subviews.forEach { $0.removeFromSuperview() }
@@ -534,8 +560,8 @@ final class StageMorphView: UIView {
     for piece in [surface, tint, contents] {
       piece.frame = bounds
     }
-    if let glass = surface as? UIVisualEffectView {
-      glass.cornerConfiguration = .uniformCorners(radius: .fixed(radius))
+    if let glass = surface as? LiquidGlassSurface {
+      glass.cornerRadius = radius
     } else {
       surface.layer.cornerRadius = radius
     }

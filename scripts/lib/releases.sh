@@ -21,11 +21,13 @@ apple_version_of() {
   echo "${1%%-*}"
 }
 
-mac_marketing_version() {
+app_version_setting() {
   local root
   root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-  sed -n 's/.*MARKETING_VERSION = "\{0,1\}\([^";]*\)"\{0,1\};/\1/p' "$root/apps/browser/macos/Ardia.xcodeproj/project.pbxproj" | sort -u
+  sed -n "s/^$1=//p" "$root/version.env"
 }
+
+app_version() { app_version_setting ARDIA_VERSION; }
 
 appcast() { python3 -I "$APPCAST_PY" "$@"; }
 
@@ -52,5 +54,11 @@ download_live_feed() {
     || { echo "error: couldn't list $tag's assets" >&2; exit 1; }
   grep -qx appcast.xml <<<"$names" || return 1
   mkdir -p "$dir"
-  gh release download "$tag" -R "$REPO" -p appcast.xml -D "$dir" --clobber
+  local attempt
+  for attempt in 1 2 3; do
+    gh release download "$tag" -R "$REPO" -p appcast.xml -D "$dir" --clobber && return 0
+    [ "$attempt" = 3 ] || sleep 5
+  done
+  echo "error: $tag lists appcast.xml but it wouldn't download: merging onto an older feed would drop what shipped since" >&2
+  exit 1
 }

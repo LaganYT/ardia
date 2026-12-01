@@ -6,20 +6,18 @@ const dark = {
   sidebarDivider: "rgba(0,0,0,0.6)",
   miniWindow: "#2A2A2C",
   miniBar: "rgba(255,255,255,0.22)",
-  miniField: "rgba(255,255,255,0.14)",
   miniPage: "rgba(255,255,255,0.08)",
   warningFill: "rgba(255,159,10,0.12)",
   dashedBorder: "rgba(255,255,255,0.25)",
 };
 
-export type SettingsColors = typeof dark;
+type SettingsColors = typeof dark;
 
 const light: SettingsColors = {
   windowFill: "#F2F2F2",
   sidebarDivider: "rgba(0,0,0,0.1)",
   miniWindow: "#E9E9EB",
   miniBar: "rgba(0,0,0,0.16)",
-  miniField: "rgba(0,0,0,0.08)",
   miniPage: "#FFFFFF",
   warningFill: "rgba(255,149,0,0.1)",
   dashedBorder: "rgba(0,0,0,0.2)",
@@ -103,8 +101,12 @@ export const settingsLayout = { emptyTop: 40, sidebarWidth: 214, paneMaxWidth: 6
 
 export const choicePreview = {
   tabRows: [1, 0.85, 0.95, 0.7],
+  topTabRows: [1, 1, 1, 1],
   shortTabRows: [1, 0.8, 0.9],
   switcherCards: [false, true, false],
+  switcherRows: [0.8, 0.65, 0.9, 0.55],
+  switcherRowLit: 1,
+  switcherRow: 9,
   resultLines: [0.9, 0.6],
   pageLines: [0.9, 0.75, 0.85, 0.6, 0.8],
   scale: 0.5,
@@ -120,6 +122,27 @@ export const choicePreview = {
   strip: 3,
   stripTop: 3,
   stripInset: 3,
+} as const;
+
+export const stripModePreview = {
+  inset: space.m,
+  top: space.m,
+  height: 9,
+  gap: 2,
+  tab: 30,
+  folded: 9,
+  faintAlpha: "66",
+  edgeFade: 0.4,
+  speaker: 8,
+  simpleTabs: 7,
+  simpleCount: "12",
+  geniusCount: "4",
+  geniusTabs: ["awake", "active", "sleeper", "awake", "sleeper", "awake", "awake"],
+  geniusLoopMs: 4200,
+  geniusPhases: [[0.15, 0.22], [0.32, 0.39], [0.5, 0.56]] as const,
+  resetAt: 0.94,
+  classicWidths: [18, 44, 18, 18, 30, 18, 18],
+  switchMs: 900,
 } as const;
 
 export const pictureChoice = { m: 84, l: 104, icon: 70, iconWidth: 72 } as const;

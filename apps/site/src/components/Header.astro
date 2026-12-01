@@ -3,6 +3,9 @@ import { base, pagePath } from "../data/site";
 import { Image } from "astro:assets";
 import icon from "../assets/app-icon.png";
 import DownloadButton from "./DownloadButton.astro";
+import Donate from "./Donate.astro";
+import { HEART_PATH } from "../data/icons";
+import { DONATE_POP_PICKER } from "../data/donate";
 import { STARS } from "../data/github";
 import { DISCORD, DMG, LINUX_NIGHTLY, LINUX_TARBALL, LINUX_VERSION, MIN_MACOS_MAJOR, REPO, VERSION, WINDOWS_SETUP } from "../data/release";
 
@@ -13,12 +16,13 @@ const discordPath =
 const starPath =
   "M8 .75l2.22 4.5 4.97.72-3.6 3.5.85 4.95L8 12.08l-4.44 2.34.85-4.95-3.6-3.5 4.97-.72L8 .75z";
 
-export type Page = "try" | "arc" | "benchmarks" | "notes";
+export type Page = "try" | "cli" | "arc" | "benchmarks" | "downloads" | "donate" | "notes";
 interface Props {
   home?: string;
   current?: Page;
 }
 const { home = "", current } = Astro.props;
+const donateHref = pagePath("donate");
 const pcDownloads = [
   { only: "windows-only x64-only", href: WINDOWS_SETUP.x64, platform: "windows", arch: "x64", version: "nightly" },
   { only: "windows-only arm-only", href: WINDOWS_SETUP.arm64, platform: "windows", arch: "arm64", version: "nightly" },
@@ -26,7 +30,7 @@ const pcDownloads = [
 ];
 const pages: { page?: Page; href: string; section?: string; label: string; menuLabel: string }[] = [
   { page: "try", href: pagePath("try"), section: "demo", label: "Demo", menuLabel: "Demo" },
-  { href: `${pagePath("home")}#cli`, section: "cli", label: "CLI", menuLabel: "CLI" },
+  { page: "cli", href: pagePath("cli"), section: "cli", label: "CLI", menuLabel: "CLI" },
   { page: "benchmarks", href: pagePath("benchmarks"), section: "speed", label: "Benchmarks", menuLabel: "Benchmarks" },
   { page: "arc", href: `${base}/arc/`, label: "Arc & Dia", menuLabel: "Arc & Dia" },
   { page: "notes", href: pagePath("notes"), label: "Changelog", menuLabel: "Changelog" },
@@ -56,40 +60,65 @@ const pages: { page?: Page; href: string; section?: string; label: string; menuL
       }
     </nav>
     <div class="actions">
-      <div class="social">
-        <a
-          class="icon-link"
-          href={REPO}
-          rel="noopener"
-          aria-label={STARS ? `GitHub, ${STARS} stars` : "GitHub"}
-          data-track="github_clicked"
-          data-track-link="source"
-          data-track-location="header"
-          ><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d={githubPath} /></svg>{
-            STARS && (
-              <span class="stars" aria-hidden="true">
-                <svg class="star-icon" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
-                  <path d={starPath} />
-                </svg>
-                <span>{STARS}</span>
-              </span>
-            )
-          }</a
-        >
-        <a
-          class="icon-link icon-only"
-          href={DISCORD}
-          rel="noopener"
-          aria-label="Discord"
-          data-track="discord_clicked"
-          data-track-location="header"
-          ><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d={discordPath} /></svg></a
-        >
-      </div>
+      <a
+        class="icon-link social"
+        href={REPO}
+        rel="noopener"
+        aria-label={STARS ? `GitHub, ${STARS} stars` : "GitHub"}
+        data-track="github_clicked"
+        data-track-link="source"
+        data-track-location="header"
+        ><svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d={githubPath} /></svg>{
+          STARS && (
+            <span class="stars" aria-hidden="true">
+              <svg class="star-icon" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
+                <path d={starPath} />
+              </svg>
+              <span>{STARS}</span>
+            </span>
+          )
+        }</a
+      >
+      <a
+        class="icon-link social"
+        href={DISCORD}
+        rel="noopener"
+        aria-label="Discord"
+        data-track="discord_clicked"
+        data-track-location="header"
+        ><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d={discordPath} /></svg></a
+      >
       <button class="menu-btn" type="button" aria-expanded="false" aria-controls="menu" data-menu-btn>
         <span class="menu-glyph" aria-hidden="true"><i /><i /></span>
         <span data-menu-label>Menu</span>
       </button>
+      {
+        current === "donate" ? (
+          <a
+            class="bar-cta donate-pill"
+            href="#donate"
+            aria-current="page"
+            aria-label="Donate"
+            data-track="donate_clicked"
+            data-track-location="header"
+          >
+            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d={HEART_PATH} /></svg>
+            <span class="donate-pill-label">Donate</span>
+          </a>
+        ) : (
+          <button
+            class="bar-cta donate-pill"
+            type="button"
+            popovertarget="donate-pop"
+            aria-label="Donate"
+            data-track="donate_clicked"
+            data-track-location="header"
+          >
+            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d={HEART_PATH} /></svg>
+            <span class="donate-pill-label">Donate</span>
+          </button>
+        )
+      }
       <a
         class="bar-cta not-pc"
         href={DMG}
@@ -128,11 +157,14 @@ const pages: { page?: Page; href: string; section?: string; label: string; menuL
             </a>
           ))
         }
+        <a href={donateHref} data-section="donate" aria-current={current === "donate" ? "page" : undefined} data-track="donate_clicked" data-track-location="menu">
+          <span>Donate</span>
+        </a>
       </div>
       <div class="menu-social">
         <a
-          class="icon-link"
-          href={REPO}
+          class="icon-link social-link"
+        href={REPO}
           rel="noopener"
           aria-label={STARS ? `GitHub, ${STARS} stars` : undefined}
           data-track="github_clicked"
@@ -164,6 +196,16 @@ const pages: { page?: Page; href: string; section?: string; label: string; menuL
       </div>
     </div>
   </nav>
+  {
+    current !== "donate" && (
+      <div id="donate-pop" class="donate-pop dark" data-paint="latenight" data-liquid-glass="dropdown" popover>
+        <Donate id={DONATE_POP_PICKER} location="header_popover" compact />
+        <p class="donate-pop-more">
+          <a class="link label" href={donateHref}>Sponsors & details</a>
+        </p>
+      </div>
+    )
+  }
 </header>
 
 <style>
@@ -302,21 +344,14 @@ const pages: { page?: Page; href: string; section?: string; label: string; menuL
     justify-self: end;
     display: flex;
     align-items: center;
-    gap: clamp(14px, 1.8vw, 24px);
+    gap: 14px;
   }
-  .social {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-  }
-  .social a {
+  a.social {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 7px;
+    gap: 6px;
     min-height: 44px;
-    padding: 0 10px;
-    border-radius: 8px;
     font-family: var(--sans);
     font-size: 0.84rem;
     font-weight: 540;
@@ -324,13 +359,7 @@ const pages: { page?: Page; href: string; section?: string; label: string; menuL
     text-decoration: none;
     color: var(--ink-2);
     white-space: nowrap;
-    transition:
-      color 150ms var(--ease-out),
-      background-color 150ms var(--ease-out);
-  }
-  .social .icon-only {
-    min-width: 44px;
-    padding: 0;
+    transition: color 150ms var(--ease-out);
   }
   @media (hover: hover) {
     .links a:hover {
@@ -340,9 +369,8 @@ const pages: { page?: Page; href: string; section?: string; label: string; menuL
       opacity: 0.32;
       transform: translateX(-50%) scaleX(0.68) rotate(-2deg);
     }
-    .social a:hover {
+    a.social:hover {
       color: var(--ink);
-      background-color: rgb(22 19 15 / 0.06);
     }
   }
   .stars {
@@ -375,7 +403,7 @@ const pages: { page?: Page; href: string; section?: string; label: string; menuL
     align-items: center;
     justify-content: center;
     min-height: 36px;
-    padding: 0 18px;
+    padding: 0 16px;
     border-radius: 999px;
     font-family: var(--sans);
     font-weight: 600;
@@ -398,6 +426,105 @@ const pages: { page?: Page; href: string; section?: string; label: string; menuL
   }
   .bar-cta:active {
     transform: scale(0.96);
+  }
+
+  .donate-pop {
+    position: fixed;
+    inset: 68px var(--gutter) auto auto;
+    width: min(440px, calc(100vw - 2 * var(--gutter)));
+    margin: 0;
+    padding: 24px;
+    border: 0;
+    border-radius: 22px;
+    background: rgb(26 39 70 / 0.8);
+    -webkit-backdrop-filter: blur(22px) saturate(1.25);
+    backdrop-filter: blur(22px) saturate(1.25);
+    box-shadow: 0 24px 60px rgb(5 8 18 / 0.48);
+    overflow: visible;
+  }
+  .donate-pop[data-lg-managed],
+  .donate-pop[data-lg-ready] {
+    background: transparent;
+  }
+  .donate-pop[data-lg-ready] {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .donate-pop[data-lg-tone="dark"] {
+    text-shadow: 0 1px 6px rgb(6 10 22 / 0.55);
+  }
+  .donate-pop[data-lg-tone="light"] {
+    --ink: var(--day-ink);
+    --ink-2: rgb(22 19 15 / 0.78);
+    --ink-3: rgb(22 19 15 / 0.6);
+    --ink-on: var(--paper);
+    --rule: rgb(22 19 15 / 0.16);
+    --night-ink: var(--day-ink);
+    --night-ink-2: rgb(22 19 15 / 0.78);
+    --night-ink-3: rgb(22 19 15 / 0.6);
+    --night-rule: rgb(22 19 15 / 0.16);
+    --accent: var(--day-ink);
+    color: var(--day-ink);
+    text-shadow: 0 1px 4px rgb(255 253 248 / 0.45);
+  }
+  .donate-pop[data-lg-tone="light"] :global(.frequency input:checked + span),
+  .donate-pop[data-lg-tone="light"] :global(.amount-form button) {
+    background: var(--day-ink);
+    color: var(--paper);
+    text-shadow: none;
+  }
+  .donate-pop[data-lg-tone="light"] :global(.amount:hover),
+  .donate-pop[data-lg-tone="light"] :global(.amount:focus-visible),
+  .donate-pop[data-lg-tone="light"] :global(.amount-form:focus-within),
+  .donate-pop[data-lg-tone="light"] :global(.donate-info:hover .info-btn),
+  .donate-pop[data-lg-tone="light"] :global(.donate-info:focus-within .info-btn),
+  .donate-pop[data-lg-tone="light"] :global(.donate-info[data-open] .info-btn) {
+    color: var(--day-ink);
+    box-shadow:
+      0 0 0 1.5px rgb(22 19 15 / 0.48),
+      0 8px 20px rgb(5 8 18 / 0.16);
+  }
+  .donate-pop[data-lg-tone="light"] :global(.info-card) {
+    text-shadow: none;
+  }
+  .donate-pop[data-lg-ready] :global(.sixseven),
+  .donate-pop[data-lg-ready] :global(.frequency input:checked + span),
+  .donate-pop[data-lg-ready] :global(.amount-form button) {
+    text-shadow: none;
+  }
+  .donate-pop-more {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid var(--night-rule);
+  }
+  .donate-pop-more .link {
+    color: var(--ink);
+  }
+  .donate-pop-more .link::after {
+    content: " →";
+  }
+  .donate-pill {
+    gap: 6px;
+    border: 0;
+    background: var(--sun);
+    color: var(--day-ink);
+    cursor: pointer;
+  }
+  a.social + a.social {
+    margin-left: -1px;
+  }
+  .donate-pill ~ .bar-cta {
+    margin-left: -5px;
+  }
+  .donate-pill svg {
+    display: block;
+    flex: none;
+    fill: #b4532a;
+  }
+  @media (hover: hover) {
+    .donate-pill:hover {
+      background: var(--sun-pale);
+    }
   }
 
   .menu-btn,
@@ -433,7 +560,7 @@ const pages: { page?: Page; href: string; section?: string; label: string; menuL
       margin-right: auto;
     }
     .links,
-    .social {
+    a.social {
       display: none;
     }
     .actions {
@@ -494,6 +621,13 @@ const pages: { page?: Page; href: string; section?: string; label: string; menuL
     .bar-cta {
       min-height: 44px;
       padding: 0 16px;
+    }
+    .donate-pill {
+      min-width: 44px;
+      padding: 0;
+    }
+    .donate-pill-label {
+      display: none;
     }
     :global(:root[data-device="phone"]) .menu-btn {
       padding: 0 8px;
@@ -625,7 +759,7 @@ const pages: { page?: Page; href: string; section?: string; label: string; menuL
     }
     .mark {
       gap: 7px;
-      font-size: 1.12rem;
+      font-size: 1.08rem;
     }
     .mark img {
       width: 26px;
@@ -634,13 +768,19 @@ const pages: { page?: Page; href: string; section?: string; label: string; menuL
     .actions {
       gap: 4px;
     }
-    :global(:root[data-device="phone"]) .menu-btn {
-      padding: 0 6px;
-      font-size: 0.82rem;
+    .donate-pill {
+      min-width: 38px;
+      min-height: 38px;
     }
-    :global(:root[data-device="phone"]) .bar-cta {
+    :global(:root[data-device="phone"]) .menu-btn {
+      padding: 0 5px;
       font-size: 0.78rem;
-      padding: 0 10px;
+      gap: 5px;
+    }
+    :global(:root[data-device="phone"]) .bar-cta:not(.donate-pill) {
+      font-size: 0.74rem;
+      padding: 0 9px;
+      min-height: 38px;
     }
   }
   @keyframes drop {
@@ -658,7 +798,7 @@ const pages: { page?: Page; href: string; section?: string; label: string; menuL
     .bar::after,
     .links a,
     .links a::after,
-    .social a,
+    a.social,
     .bar-cta,
     .menu-glyph i,
     .menu,

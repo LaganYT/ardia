@@ -133,13 +133,15 @@ for (const module of new Set([...Object.keys(ENGINE_ONLY), ...Object.keys(ANSWER
     },
   });
 
-export async function faviconsFor(_profile: string, pages: string[], _icons: string[] = [], _size = 32) {
+export async function faviconsFor(_profile: string, pages: string[], _icons: string[] = []) {
   const found = pages.flatMap((page) => {
     const uri = faviconFor(page);
     return uri ? [[page, { uri, icon: uri }] as const] : [];
   });
   return { pages: new Map(found), icons: new Map<string, string>() };
 }
+
+export const peekFavicons = faviconsFor;
 
 export async function fetchFavicon(url: string, _profile: string, _page?: string): Promise<FaviconImage | null> {
   return { uri: url, width: 32, height: 32 };

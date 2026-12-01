@@ -5,6 +5,8 @@ import { noteSidebarHoverHeld, noteSidebarScrolled, noteSidebarTeardownHeld } fr
 import { sidebarSliding, useDockMotion } from "../windows/dockMotion";
 import { cardReach, pointInRect, type Point, type Rect } from "./hoverAim";
 import { measureRow, setSidebarUi, sidebarUi, type Target } from "./sidebarUi";
+import { releaseLaunchRows } from "./launchRows";
+import { armHoverWake, cancelHoverWake } from "../tabs/hoverWake";
 
 export type HoverPointerEvent = { nativeEvent?: { screenX?: unknown; screenY?: unknown } } | undefined;
 type Row = { windowId: string; id: string };
@@ -113,7 +115,7 @@ export function setRowsCovered(windowId: string, on: boolean) {
 
 export const rowsCovered = (windowId: string) => covered.has(windowId);
 
-export type PanelDraw = { open: boolean; newTab: boolean; centred: boolean; hasActiveTab: boolean; sidebarAnchor: boolean };
+type PanelDraw = { open: boolean; newTab: boolean; centred: boolean; hasActiveTab: boolean; sidebarAnchor: boolean };
 
 export const panelCoversRows = (p: PanelDraw) => p.open && p.hasActiveTab && !p.newTab && !p.centred && p.sidebarAnchor;
 
@@ -145,7 +147,7 @@ async function show(windowId: string, target: Target, mine: number) {
   if (target.kind === "tab" || target.kind === "folder") noteTabHoverCardShown(consent);
 }
 
-export function hoverEnter(windowId: string, target: Target) {
+function hoverEnter(windowId: string, target: Target) {
   if (suppressed || hoverHeld(windowId) || sliding(windowId)) return;
   stop("show", "hide", "aim");
   card.waiting = null;
@@ -157,7 +159,7 @@ export function hoverEnter(windowId: string, target: Target) {
   start("show", () => void show(windowId, target, mine));
 }
 
-export function hoverLeave(from?: unknown, now = false) {
+function hoverLeave(from?: unknown, now = false) {
   if (card.held || (typeof from === "string" && from !== owner?.id)) return;
   owner = null;
   ticket++;
@@ -166,7 +168,7 @@ export function hoverLeave(from?: unknown, now = false) {
   else start("hide", hideCard);
 }
 
-export const keepHover = () => stop("hide", "aim");
+const keepHover = () => stop("hide", "aim");
 
 export function holdHover(on: boolean) {
   if (on === card.held) return;
@@ -179,6 +181,7 @@ export function holdHover(on: boolean) {
 }
 
 export function dismissHover() {
+  cancelHoverWake();
   card.held = false;
   owner = null;
   ticket++;
@@ -191,6 +194,7 @@ export function dismissHoverIn(windowId: string) {
 }
 
 export function releaseAnchor(windowId: string, id: string) {
+  cancelHoverWake(id);
   if (underPointer === id) underPointer = null;
   forgetWaiting(windowId, id);
   if (owner?.id === id && owner.windowId === windowId) return dismissHover();
@@ -206,8 +210,10 @@ export function rowEntered(windowId: string, target: Target | null, event: Hover
   holdFor({ windowId, target, arrive: enter });
 }
 
-export function rowShown(windowId: string, target: Target | null) {
+export function rowShown(windowId: string, target: Target | null, pointed: Target | null = target) {
   underPointer = target?.id ?? null;
+  if (pointed?.kind === "tab" && !suppressed) armHoverWake(pointed.id);
+  else cancelHoverWake();
   if (target) hoverEnter(windowId, target);
   else hoverLeave(undefined, true);
 }
@@ -221,7 +227,8 @@ function leftAwayFromCard(): boolean {
   return behind || card.exit.y <= y + EXIT_SLOP;
 }
 
-export function rowLeft(windowId: string, target: Target | null, event: HoverPointerEvent, onPage: boolean) {
+export function rowLeft(windowId: string, target: Target | null, event: HoverPointerEvent, onPage: boolean, pointed: Target | null = target) {
+  if (pointed) cancelHoverWake(pointed.id);
   forgetWaiting(windowId, target?.id);
   if (underPointer === target?.id) underPointer = null;
   const shownHere = !!target && isShown(windowId, target.id);
@@ -246,9 +253,10 @@ function settleWhenStill(windowId: string) {
   for (const enter of held?.values() ?? []) enter();
 }
 
-export function noteRowsScrolled(windowId: string) {
+export function noteRowsScrolled(windowId: string, list: string, y: number) {
+  releaseLaunchRows(windowId, "scroll");
   const now = Date.now();
-  noteSidebarScrolled(now);
+  noteSidebarScrolled(now, y, `${windowId}\u0000${list}`);
   scrolledAt.set(windowId, now);
 }
 

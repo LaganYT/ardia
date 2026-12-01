@@ -1,9 +1,19 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import type { Animated } from "react-native";
+import { useOnboarding } from "../../state/onboarding/onboarding";
 import { setTrafficLightsCenter } from "../../state/windows/nativeWindow";
 import { dockMoving, sidebarLightsCenter, stillOffWindow, TOP_STRIP_LIGHTS_CENTER } from "../../state/windows/dockMotion";
 import { currentValue } from "../ui/motion";
 import { noteSidebarLightsLeftBehind } from "../../state/telemetry/dockCounts";
+
+export function useStableDuringFramePreview<T>(windowId: string, value: T): T {
+  const previewing = useOnboarding((s) => s.windowId === windowId && "pageFrame" in s.baseline);
+  const stable = useRef(value);
+  useLayoutEffect(() => {
+    if (!previewing) stable.current = value;
+  }, [previewing, value]);
+  return previewing ? stable.current : value;
+}
 
 export function useTopStripLights(windowId: string, dock: Animated.Value, on: boolean, travel: number, open: boolean) {
   useEffect(() => {
@@ -19,7 +29,7 @@ export function useTopStripLights(windowId: string, dock: Animated.Value, on: bo
   }, [windowId, dock, on, travel, open]);
 }
 
-export type SidebarLights = { width: number; moving: boolean; peeking: boolean; fullscreen: boolean; lights: readonly [number, number]; right: boolean; peekAt: { left: number; top: number } };
+type SidebarLights = { width: number; moving: boolean; peeking: boolean; fullscreen: boolean; lights: readonly [number, number]; right: boolean; peekAt: { left: number; top: number } };
 
 export function useSidebarLights(windowId: string, dock: Animated.Value, slide: Animated.Value, o: SidebarLights, onSlide: (value: number) => void = () => {}) {
   const latestOnSlide = useRef(onSlide);

@@ -1,25 +1,23 @@
 import type { BrowserState } from "../browser/store";
 import { ancestorIds, depthOf, orderSections, placeBlock, syncGroupOrder, withParent } from "../groups/groups";
-import { isIncognitoProfile, isPinnedRow, makeTab, newId, pinKeyOf, snapshotTab, TILE_PIN, without } from "../browser/model";
+import { isIncognitoProfile, isPinnedRow, makeTab, newId, pinHomeOf, pinKeyOf, snapshotTab, TILE_PIN, without } from "../browser/model";
 import { pendingRestore, restoreId } from "../tabs/adoptIds";
 import type { BrowserWindow, HistoryEntry, ParkedPins, Tab, TabGroup } from "../browser/types";
 import { samePage } from "../../lib/url";
+import { awayFromHome, reopensAtPinnedUrl, type ReopenChoice } from "./pinHomes";
 import { historyOf } from "../history/history";
 import { isRegularWindow } from "../windows/small";
 import { ASLEEP, withWake } from "../tabs/pageSession";
-import { mapSlotIds, slotTabIds, splitOf, splitTabIds } from "../splits/splits";
+import { mapSlotIds, normalized, slotTabIds, splitOf, splitTabIds } from "../splits/splits";
 
+type PinSource = Pick<BrowserState, "tabs" | "groups" | "history" | "profiles"> & Partial<Pick<BrowserState, "windows" | "splits">> & { settings?: ReopenChoice };
 
-type PinSource = Pick<BrowserState, "tabs" | "groups" | "history" | "profiles"> & Partial<Pick<BrowserState, "windows" | "splits">>;
-
-function atPin(t: Tab, history: HistoryEntry[]): Partial<Pick<Tab, "url" | "title" | "favicon">> {
+function atPin(t: Tab, history: HistoryEntry[], settings: ReopenChoice | undefined): Partial<Pick<Tab, "url" | "title" | "favicon">> {
   const home = t.pinnedUrl;
-  if (!home || !t.url || samePage(t.url, home)) return {};
+  if (!home || !awayFromHome(t) || !reopensAtPinnedUrl(settings, t)) return {};
   const entry = history.find((h) => samePage(h.url, home));
   return { url: home, title: entry?.title ?? t.title, favicon: entry?.favicon ?? t.favicon };
 }
-
-const homeOf = (t: { url: string; pinnedUrl?: string | null }) => t.pinnedUrl || t.url;
 
 export function parkWindowPins(parked: Record<string, ParkedPins>, w: BrowserWindow, s: PinSource): Record<string, ParkedPins> {
   if (w.kind === "private") return parked;
@@ -50,7 +48,7 @@ export function parkWindowPins(parked: Record<string, ParkedPins>, w: BrowserWin
       if (ids.has(pinKeyOf(t))) continue;
       const g = t.pin ? undefined : groupOf.get(t.id);
       if (t.pin) {
-        const back = atPin(t, historyOf(s, profileId));
+        const back = atPin(t, historyOf(s, profileId), s.settings);
         const tile = { ...snapshotTab(t), ...back, ...pending(t, !!back.url), id: pinKeyOf(t), groupId: null };
         (isPinnedRow(t) ? rest : tiles).push(tile);
       } else if (g) {
@@ -60,7 +58,7 @@ export function parkWindowPins(parked: Record<string, ParkedPins>, w: BrowserWin
           const parent = chain[i - 1];
           groups.push({ id: pinKeyOf(x), name: x.name, icon: x.icon, color: x.color, collapsed: x.collapsed, ...(parent ? { parentId: pinKeyOf(parent) } : {}) });
         });
-        const back = atPin(t, historyOf(s, profileId));
+        const back = atPin(t, historyOf(s, profileId), s.settings);
         rest.push({ ...snapshotTab(t), ...back, ...pending(t, !!back.url), id: pinKeyOf(t), groupId: pinKeyOf(g) });
       }
     }
@@ -90,7 +88,7 @@ export function adoptParkedPins(s: BrowserState, windowId: string, profileId: st
   const added: string[] = [];
   const splitPanes = new Set((park.splits ?? []).flatMap((v) => splitTabIds(v)));
   for (const { id, groupId, restoreFrom, ...snap } of park.tabs) {
-    const home = homeOf(snap);
+    const home = pinHomeOf(snap);
     const heldId = groupId ? undefined : held.get(id);
     if (heldId) {
       if (splitPanes.has(id) && !splitOf(s, heldId)) tabOf.set(id, heldId);
@@ -136,7 +134,7 @@ export function adoptParkedPins(s: BrowserState, windowId: string, profileId: st
     const panes = slots.flatMap(slotTabIds);
     if (!panes.every(Boolean)) continue;
     const id = newId("split");
-    splits = { ...splits, [id]: { id, windowId, orientation: v.orientation, slots } };
+    splits = { ...splits, [id]: normalized({ id, windowId, orientation: v.orientation, slots }) };
     order = placeBlock(order, order.filter((x) => panes.includes(x)));
   }
   const window = { ...w, tabIds: orderSections(order, tabs, groups) };

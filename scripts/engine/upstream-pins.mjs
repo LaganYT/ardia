@@ -24,13 +24,13 @@ limit stops it cleanly. The tracking issue and its comments count only when gith
 writes only from the workflow (GITHUB_ACTIONS=true); elsewhere it needs --dry-run.`;
 
 export const REPO_ROOT = fileURLToPath(new URL("../../", import.meta.url));
-export const PIN_FILES = {
+const PIN_FILES = {
   env: "engine/patches/build/env.sh",
   macLinuxIni: "engine/patches/build/helium-pins.ini",
   windowsIni: "scripts/windows/engine/helium-pins.ini",
   windowsPrebuilt: "scripts/windows/engine/prebuilt.json",
 };
-export const UPSTREAM_REPOS = {
+const UPSTREAM_REPOS = {
   "helium-chromium": "imputnet/helium-chromium",
   "helium-macos": "imputnet/helium-macos",
   "helium-linux": "imputnet/helium-linux",
@@ -45,7 +45,7 @@ export const ISSUE_TITLE = "Engine: Chromium or Helium upstream is ahead of our 
 export const ISSUE_MARKER = "<!-- ardia-upstream-pins -->";
 export const WORKFLOW_BOT = "github-actions[bot]";
 export const ISSUE_LABEL = "todo";
-export const MAX_ISSUE_PAGES = 200;
+const MAX_ISSUE_PAGES = 200;
 const DEFAULT_REPOSITORY = "ardia-browser/ardia";
 const CHROMIUM_STABLE_URL = "https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=Mac&num=1";
 const API = "https://api.github.com";
@@ -82,7 +82,7 @@ export function parseEnvExports(text) {
   return values;
 }
 
-export function windowsIniPins(text) {
+function windowsIniPins(text) {
   const windows = parseIni(text);
   return {
     chromium: windows.chromium?.version,
@@ -122,7 +122,7 @@ export function readPins(root = REPO_ROOT) {
   return pinsFromFiles(files);
 }
 
-export function checkPinConsistency(pins) {
+export function checkPinConsistency(pins, { windowsIniAtSource = null } = {}) {
   const problems = [];
   const versions = [
     [`${PIN_FILES.env} CHROMIUM_VERSION`, pins.env.chromium],
@@ -167,8 +167,16 @@ export function checkPinConsistency(pins) {
     [`${PIN_FILES.env} CHROMIUM_VERSION`, pins.env.chromium],
     [`${PIN_FILES.macLinuxIni} [chromium] version`, pins.macLinuxIni.chromium],
     [`${PIN_FILES.windowsIni} [chromium] version`, pins.windowsIni.chromium],
-    [`${PIN_FILES.windowsPrebuilt} chromium`, pins.windowsPrebuilt.chromium],
   ]);
+  if (compareVersions(pins.windowsPrebuilt.chromium, pins.env.chromium) > 0) {
+    problems.push(`Chromium version: ${PIN_FILES.windowsPrebuilt} chromium ${pins.windowsPrebuilt.chromium} is newer than ${PIN_FILES.env} CHROMIUM_VERSION ${pins.env.chromium}`);
+  }
+  if (windowsIniAtSource !== null) {
+    const builtFrom = windowsIniPins(windowsIniAtSource).chromium;
+    if (builtFrom !== pins.windowsPrebuilt.chromium) {
+      problems.push(`Chromium version: ${PIN_FILES.windowsPrebuilt} chromium ${pins.windowsPrebuilt.chromium} doesn't match ${PIN_FILES.windowsIni} [chromium] version ${builtFrom} at its source ${pins.windowsPrebuilt.source.slice(0, 12)}`);
+    }
+  }
   agree("helium-chromium tag", [
     [`${PIN_FILES.env} HELIUM_TAG`, pins.env.heliumChromium],
     [`${PIN_FILES.macLinuxIni} [helium-chromium] tag`, pins.macLinuxIni.heliumChromium.tag],
@@ -242,7 +250,7 @@ export function compare(pins, upstream) {
       "helium-linux": [pins.env.heliumLinux, pins.macLinuxIni.heliumLinux.tag],
     },
     windows: {
-      chromium: [pins.windowsIni.chromium, pins.windowsPrebuilt.chromium, pins.env.chromium],
+      chromium: [pins.windowsIni.chromium, pins.env.chromium],
       "helium-chromium": [pins.windowsIni.heliumChromium.tag, pins.env.heliumChromium],
       "helium-windows": [pins.windowsIni.heliumWindows.tag],
     },
@@ -338,7 +346,7 @@ export function renderIssueBody(report) {
   ].join("\n");
 }
 
-export function renderCloseComment(report) {
+function renderCloseComment(report) {
   const ahead = partsIn(report, "ahead");
   const lead = ahead.length
     ? ["No engine pin is behind upstream any more, so this is done. These are ahead of upstream's latest release:", ...ahead]
@@ -346,7 +354,7 @@ export function renderCloseComment(report) {
   return [closeMarker(stateToken(report)), ...lead, "", renderReport(report)].join("\n");
 }
 
-export function renderReopenComment(report) {
+function renderReopenComment(report) {
   return [reopenMarker(stateToken(report)), "Upstream has moved past the engine's pins again; the description lists what is behind."].join("\n");
 }
 
@@ -433,12 +441,22 @@ async function latestRelease(client, repo) {
   return release.tag_name;
 }
 
-export function gitShowReader(root = REPO_ROOT) {
+function gitShowReader(root = REPO_ROOT) {
   return (commit, path) =>
     execFileSync("git", ["-C", root, "show", `${commit}:${path}`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
 }
 
-export async function fetchPrebuiltPins({ source, client, repo, readAtCommit }) {
+function windowsIniAt(source) {
+  if (typeof source !== "string" || !COMMIT.test(source)) return null;
+  try {
+    return gitShowReader()(source, PIN_FILES.windowsIni);
+  } catch {
+    console.error(`upstream-pins: ${PIN_FILES.windowsPrebuilt} source ${source.slice(0, 12)} isn't in this clone, so its chromium wasn't checked against the pins it was built from`);
+    return null;
+  }
+}
+
+async function fetchPrebuiltPins({ source, client, repo, readAtCommit }) {
   let text = null;
   if (readAtCommit) {
     try {
@@ -525,7 +543,7 @@ async function listAll(client, path, what, maxPages) {
   }
 }
 
-export const listAllIssues = (client, repo, maxPages = MAX_ISSUE_PAGES) =>
+const listAllIssues = (client, repo, maxPages = MAX_ISSUE_PAGES) =>
   listAll(client, `/repos/${repo}/issues?state=all`, `issues in ${repo}`, maxPages);
 
 export async function syncIssue({ client, repo, report, dryRun, log = console.log, maxPages = MAX_ISSUE_PAGES }) {
@@ -568,7 +586,7 @@ async function main(argv) {
     return 0;
   }
   const pins = readPins();
-  const problems = checkPinConsistency(pins);
+  const problems = checkPinConsistency(pins, { windowsIniAtSource: windowsIniAt(pins.windowsPrebuilt.source) });
   if (problems.length) {
     for (const problem of problems) console.error(`upstream-pins: ${problem}`);
     console.error("upstream-pins: the pin files disagree; fix them first (docs/engine-build.md, “Tracking upstream”)");

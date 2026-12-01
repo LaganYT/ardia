@@ -2,12 +2,12 @@
 set -uo pipefail
 usage='usage: scripts/linux/ci-checks.sh [--part all|ui|engine] [--shard I/N] [--jobs N] [--logs DIR]
 
-Runs the Linux checks that need no engine: the apps/linux typecheck, host,
+Runs the Linux checks that need no engine: the apps/desktop typecheck, host,
 symbol, module-graph and acceptance self-tests, the UI build, the smoke gate
 unit tests, and the Python and Node fixture suites under engine/.
 
---part ui runs the apps/linux and scripts/linux checks, side by side.
---part engine runs the Python suites and the engine/ardiacore-linux modules,
+--part ui runs the apps/desktop and scripts/linux checks, side by side.
+--part engine runs the Python suites (engine/ardiacore-desktop/tests among them) and the engine/ardiacore-linux modules,
 N at a time (default: the CPU count), each under a 10-minute deadline.
 --shard I/N keeps the engine part to every Nth Python suite and module,
 starting at the Ith, so N runners split it. The default part is all.
@@ -74,22 +74,25 @@ mine() {
 }
 
 if [ "$part" != engine ]; then
-  start linux-typecheck pnpm --filter @ardia/linux typecheck
-  start linux-test-host pnpm --filter @ardia/linux test:host
-  start linux-test-symbols pnpm --filter @ardia/linux test:symbols
-  start linux-test-graph pnpm --filter @ardia/linux test:graph
-  start linux-acceptance-self-test pnpm --filter @ardia/linux acceptance:self-test
-  start linux-build pnpm --filter @ardia/linux build
+  start linux-typecheck pnpm --filter @ardia/desktop typecheck
+  start linux-test-host pnpm --filter @ardia/desktop test:host
+  start linux-test-symbols pnpm --filter @ardia/desktop test:symbols
+  start linux-test-graph pnpm --filter @ardia/desktop test:graph
+  start web-glass-overlays node --test packages/demo/scripts/liquid-glass-overlay.test.mjs
+  start linux-acceptance-self-test pnpm --filter @ardia/desktop acceptance:self-test
+  start linux-build pnpm --filter @ardia/desktop build
+  start desktop-build-win pnpm --filter @ardia/desktop build:win
   start ardiacore-linux-bootstrap node --test engine/ardiacore-linux/tests/bootstrap.test.mjs
   start linux-smoke-gate node --test scripts/linux/smoke.test.mjs
   start linux-ubo-seed node --test scripts/linux/ubo-seed.test.mjs
   start linux-sign-update node --test scripts/linux/sign-update.test.mjs
   start linux-launcher node --test scripts/linux/ardia-launch.test.mjs
+  start linux-update-helper-kind node --test scripts/linux/ardia-update.test.mjs
   report
 fi
 
 if [ "$part" != ui ]; then
-  suites=$(printf '%s\n' patches-build-tests:engine/patches/build/tests chromium-ardia-tests:engine/chromium/src/chrome/browser/ardia/tests | mine)
+  suites=$(printf '%s\n' patches-build-tests:engine/patches/build/tests chromium-ardia-tests:engine/chromium/src/chrome/browser/ardia/tests ardiacore-desktop-tests:engine/ardiacore-desktop/tests | mine)
   for suite in $suites; do
     start "${suite%%:*}" python3 -m unittest discover -s "${suite#*:}"
   done
@@ -103,7 +106,7 @@ if [ "$part" != ui ]; then
     module_failures=$(awk '$1 != 0 { print $2 }' <<<"$results")
     if [ -z "$module_failures" ]; then
       echo "ok    $(( $(date +%s) - started ))s  ardiacore-linux-tests ($(wc -l <<<"$results") modules, shard $shard of $shards)"
-      sort -k3,3nr <<<"$results" | head -5 | awk '{ print "        " $3 "s  " $2 }'
+      sort -k3,3nr <<<"$results" | awk 'NR <= 5 { print "        " $3 "s  " $2 }'
     else
       for module in $module_failures; do
         echo "FAIL  ardiacore-linux-tests $module ($logs/ardiacore-linux-$module.log)"

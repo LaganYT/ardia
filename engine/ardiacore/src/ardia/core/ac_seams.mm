@@ -25,11 +25,15 @@
 #include "ardia/core/ac_browser_window.h"
 #include "ardia/core/ac_desktop_capture.h"
 #include "ardia/core/ac_device_chooser.h"
+#include "ardia/core/ac_discard_veto.h"
 #include "ardia/core/ac_extension_shortcuts.h"
 #include "ardia/core/ac_extension_view.h"
 #include "ardia/core/ac_host_visibility.h"
 #include "ardia/core/ac_installed_bubble.h"
 #include "ardia/core/ac_launch_switches.h"
+#include "ardia/core/ac_main_delegate.h"
+#include "ardia/core/ac_profile_acquired.h"
+#include "ardia/core/ac_session_ending.h"
 #include "ardia/core/ac_windowless_page.h"
 #include "ui/base/cocoa/drag_permission.h"
 #import "ardia/core/ardiacore_api_internal.h"
@@ -162,6 +166,8 @@ void DevToolsDockChanged(BrowserWindowInterface* browser,
 }
 
 void InstallChromeHooks() {
+  g_ardia_profile_acquired = &OnProfileAcquired;
+  g_ardia_session_ending = &OnSessionEnding;
   g_ardia_browser_window_factory = &WindowForChromeBrowser;
   g_ardia_reserved_accelerator = &IsReservedAccelerator;
   g_ardia_reserved_global_accelerator = &IsReservedGlobalAccelerator;
@@ -186,6 +192,7 @@ void InstallChromeHooks() {
   g_ardia_omits_from_session_service = &OmitsFromSessionService;
   g_ardia_viewless_browsers = true;
   InstallWindowlessPageGeometry();
+  InstallDiscardVeto();
   ardia::InstallCliVisibleTabs();
   if (TestFlag("nativeDragRefused")) {
     ui::ArdiaRefuseDragSessionInitiation();

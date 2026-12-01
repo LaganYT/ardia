@@ -8,7 +8,7 @@ import { consentNow, consentToken, type ConsentToken } from "../telemetry/choice
 import { warnFor } from "../telemetry/consoleConsent";
 import { listingOf, NO_CLAIMS, type ProgramClaims } from "./appChecks";
 import { loadProgramClaims } from "./programRegistry";
-import { programControlOn, userTurnedControlOff } from "../app/programControlSetting";
+import { controlOnByApproval } from "../app/programControlSetting";
 import { applySettingsPatch, planDisable, planEnable, spliceApplied } from "./defaults";
 import { pluginRecordsSaved, writePluginRecords } from "./savedState";
 import { settleInstall } from "./installWaiters";
@@ -22,12 +22,13 @@ import { clearPluginSurfaces } from "./surfaces";
 import { clearPluginSecrets, type SecretsCleared } from "./secrets";
 import { closePluginStorage, reopenPluginStorage } from "./storage";
 import { forgetPluginGestures } from "./gestures";
-import { dropCalls } from "./tools";
 import { sendValues } from "./channel";
 import { adoptLegacyInstalls, reconcilePrograms, removePrograms } from "./programs";
 import { isBundledRetiredRecord, noteRetiredRecords, RETIRED_OFFICIAL_PLUGINS } from "./retiredOfficial";
+import { passAfterEachRequest } from "./scanPasses";
+import { ownValue } from "../../lib/decode";
 
-export const MAX_PLUGINS = 64;
+const MAX_PLUGINS = 64;
 
 const READ_PROBLEMS: Record<Exclude<PluginFolderEntry["status"], "ok">, string> = {
   missing: "The folder has no plugin.json",
@@ -44,7 +45,7 @@ const officialFlags = (e: PluginFolderEntry): Partial<PluginListing> => ({
   ...(e.ignoresUserFolder ? { ignoresUserFolder: true } : {}),
 });
 
-export function listingsOf(entries: PluginFolderEntry[], registry: ProgramClaims = NO_CLAIMS): PluginListing[] {
+function listingsOf(entries: PluginFolderEntry[], registry: ProgramClaims = NO_CLAIMS): PluginListing[] {
   const settings = useBrowser.getState().settings;
   const version = systemInfo().appVersion;
   return entries
@@ -56,7 +57,7 @@ export function listingsOf(entries: PluginFolderEntry[], registry: ProgramClaims
     }));
 }
 
-export function candidatesOf(entries: PluginFolderEntry[], registry: ProgramClaims = NO_CLAIMS): PluginListing[] {
+function candidatesOf(entries: PluginFolderEntry[], registry: ProgramClaims = NO_CLAIMS): PluginListing[] {
   const settings = useBrowser.getState().settings;
   const version = systemInfo().appVersion;
   return entries.flatMap((e) => {
@@ -125,9 +126,9 @@ function forgetRemoved(consent: ConsentToken | null) {
   }
 }
 
-export const WITHDRAW_DEADLINE_MS = 1000;
+const WITHDRAW_DEADLINE_MS = 1000;
 
-export function withdrawBefore(next: PluginsCommit, consent: ConsentToken | null): Promise<void> | null {
+function withdrawBefore(next: PluginsCommit, consent: ConsentToken | null): Promise<void> | null {
   const waits = withdrawalsFor(next).map((w) => w.then(() => "done" as const, () => "done" as const));
   if (!waits.length) return null;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -140,7 +141,7 @@ export function withdrawBefore(next: PluginsCommit, consent: ConsentToken | null
 
 const listingsByName = (listings: PluginListing[]) => Object.fromEntries(listings.map((l) => [l.name, l]));
 
-export function applyListings(given: PluginListing[], consent: ConsentToken | null, candidates?: PluginListing[]) {
+function applyListings(given: PluginListing[], consent: ConsentToken | null, candidates?: PluginListing[]) {
   const records = currentPlugins().records;
   const listings = given.filter((l) => keptLegacy(l, records));
   const byName = listingsByName(listings);
@@ -151,44 +152,28 @@ export function applyListings(given: PluginListing[], consent: ConsentToken | nu
   void adoptLegacyInstalls(consent).then((adopted) => adopted && reconcilePlugins(consent));
 }
 
-let scanning: Promise<void> | null = null;
-let nextScan: { consent: ConsentToken | null } | null = null;
-
-export function rescanPlugins(consent: ConsentToken | null): Promise<void> {
-  if (scanning) {
-    nextScan = { consent };
-    return scanning;
-  }
-  scanning = (async () => {
-    let scan: { consent: ConsentToken | null } | null = { consent };
-    while (scan) {
-      const asked = scan.consent;
-      nextScan = null;
-      const entries = await listPluginFolders().catch((error: unknown) => {
-        warnFor(asked, "[plugins] couldn't list the plugins folder", error);
-        return null;
-      });
-      if (entries && currentPlugins().pinned === null) {
-        const pinned = PLATFORM_FEATURES.plugins ? await officialPluginsPinned().catch(() => null) : null;
-        usePlugins.setState({ pinned: pinned ?? [] });
-      }
-      if (entries) {
-        const claims = await loadProgramClaims();
-        const listings = listingsOf(entries, claims).filter((l) => keptLegacy(l, currentPlugins().records));
-        const withdrawing = withdrawBefore({ listings: listingsByName(listings), records: currentPlugins().records }, asked);
-        if (withdrawing) await withdrawing;
-        applyListings(listings, asked, candidatesOf(entries, claims));
-        pluginsScanned(asked);
-      }
-      closeChangedConsent();
-      if (!currentPlugins().scanned) usePlugins.setState({ scanned: true });
-      scan = nextScan;
-    }
-  })().finally(() => {
-    scanning = null;
+async function scanOnce(asked: ConsentToken | null) {
+  const entries = await listPluginFolders().catch((error: unknown) => {
+    warnFor(asked, "[plugins] couldn't list the plugins folder", error);
+    return null;
   });
-  return scanning;
+  if (entries && currentPlugins().pinned === null) {
+    const pinned = PLATFORM_FEATURES.plugins ? await officialPluginsPinned().catch(() => null) : null;
+    usePlugins.setState({ pinned: pinned ?? [] });
+  }
+  if (entries) {
+    const claims = await loadProgramClaims();
+    const listings = listingsOf(entries, claims).filter((l) => keptLegacy(l, currentPlugins().records));
+    const withdrawing = withdrawBefore({ listings: listingsByName(listings), records: currentPlugins().records }, asked);
+    if (withdrawing) await withdrawing;
+    applyListings(listings, asked, candidatesOf(entries, claims));
+    pluginsScanned(asked);
+  }
+  closeChangedConsent();
+  if (!currentPlugins().scanned) usePlugins.setState({ scanned: true });
 }
+
+export const rescanPlugins = passAfterEachRequest(scanOnce);
 
 let lastConsentId = 0;
 
@@ -203,19 +188,21 @@ function closeChangedConsent() {
 
 export function consentTarget(name: string, official = false): PluginListing | undefined {
   const s = currentPlugins();
-  const listing = Object.hasOwn(s.listings, name) ? s.listings[name] : undefined;
+  const listing = ownValue(s.listings, name);
   if (!official && listing && !listing.official) return listing;
-  const candidate = Object.hasOwn(s.candidates, name) ? s.candidates[name] : undefined;
+  const candidate = ownValue(s.candidates, name);
   if (candidate?.manifest && candidate.hash) return candidate;
   if (official && !listing?.official) return undefined;
   if (listing?.legacy) return undefined;
   return listing;
 }
 
-export function requestPluginConsent(name: string, official = false): boolean {
+export function requestPluginConsent(name: string, official = false, claim?: (id: number) => void): boolean {
   const target = consentTarget(name, official);
   if (currentPlugins().consent || !target?.manifest || !target.hash) return false;
-  usePlugins.setState({ consent: { id: ++lastConsentId, name, hash: target.hash }, unsaved: null });
+  const id = ++lastConsentId;
+  claim?.(id);
+  usePlugins.setState({ consent: { id, name, hash: target.hash }, unsaved: null });
   return true;
 }
 
@@ -259,8 +246,8 @@ export function enablePlugin(name: string, hash: string): boolean {
     return false;
   }
   if (candidate) void promoteCandidate(name, listing, consent);
-  const asksControl = manifest.permissions.control;
-  applySettingsPatch(kept || !asksControl || programControlOn(useBrowser.getState()) || userTurnedControlOff() ? plan.patch : { ...plan.patch, cliControl: true });
+  const turnsControlOn = !kept && manifest.permissions.control && controlOnByApproval(consent);
+  applySettingsPatch(turnsControlOn ? { ...plan.patch, cliControl: true } : plan.patch);
   usePlugins.setState({ consent: null });
   clearUnsaved(name);
   notePlugin("plugin_enables", consent);
@@ -297,7 +284,7 @@ export async function promoteCandidate(name: string, candidate: PluginListing, c
 
 export function turnOnApprovedPlugin(name: string): boolean {
   const s = currentPlugins();
-  const listing = Object.hasOwn(s.listings, name) ? s.listings[name] : undefined;
+  const listing = ownValue(s.listings, name);
   const before = recordOf(s, name);
   if (!listing?.manifest || before.enabled || !recordApproves(listing, before) || removing.has(name) || s.consent) return false;
   const consent = consentNow();
@@ -336,14 +323,15 @@ export function turnOffPlugin(name: string, consent: ConsentToken | null): Promi
 }
 
 const removing = new Set<string>();
+export const isRemoving = (name: string) => removing.has(name);
 
 const secretsLeftReason = (name: string, secrets: SecretsCleared) =>
   `Its files are removed, but ${secrets.remaining.length === 1 ? "1 secret is" : secrets.remaining.length ? `${secrets.remaining.length} secrets are` : "its secrets may be"} still in your Keychain, under ardia.plugin.${name}. Delete them in Keychain Access.`;
 
-export type RemovalIdentity = { official: boolean; folderId: string | null };
+type RemovalIdentity = { official: boolean; folderId: string | null };
 
 export function removalIdentity(name: string): RemovalIdentity {
-  const listed = Object.hasOwn(currentPlugins().listings, name) ? currentPlugins().listings[name] : undefined;
+  const listed = ownValue(currentPlugins().listings, name);
   const official = listed ? !!listed.official : !!currentPlugins().pinned?.some((p) => p.name === name) || Object.hasOwn(currentPlugins().candidates, name);
   return { official, folderId: listed?.folderId || null };
 }

@@ -1,3 +1,4 @@
+import { asSecret } from "@ardia/core";
 import { createElement } from "react";
 import { shell } from "../../platform/devShell";
 import { readDocument, writeDocument } from "../../platform/documents";
@@ -109,9 +110,6 @@ export function startDevHarness() {
     get toasts(): typeof import("../../state/app/toasts").useToasts {
       return require("../../state/app/toasts").useToasts;
     },
-    get webApps(): typeof import("../../state/webApps/webApps") {
-      return require("../../state/webApps/webApps");
-    },
     get extensions(): typeof import("../../state/extensions/actions") {
       return { ...require("../../state/extensions/actions"), ...require("../../state/extensions/toolbarAnchors"), ...require("../../state/extensions/toolbarOrder") };
     },
@@ -135,6 +133,9 @@ export function startDevHarness() {
     },
     get tileFolders(): typeof import("../../state/pins/tileFolders") & typeof import("../../state/sidebar/tileFolderUi") {
       return { ...require("../../state/pins/tileFolders"), ...require("../../state/sidebar/tileFolderUi") };
+    },
+    get launchRows(): typeof import("../../state/sidebar/launchRows") {
+      return require("../../state/sidebar/launchRows");
     },
     get sidebarRows(): typeof import("../../state/sidebar/sidebarUi") {
       return require("../../state/sidebar/sidebarUi");
@@ -163,8 +164,9 @@ export function startDevHarness() {
     get settingsNav(): typeof import("../../state/settings/settingsWindows").useSettingsNav {
       return require("../../state/settings/settingsWindows").useSettingsNav;
     },
-    get sync(): typeof import("../../state/sync/engine") & { native: typeof import("../../platform/sync").SyncNative } {
-      return { ...require("../../state/sync/engine"), native: require("../../platform/sync").SyncNative };
+    get sync(): Omit<typeof import("../../state/sync/engine"), "enterRecoveryPhrase"> & { enterRecoveryPhrase(folder: string, text: string): ReturnType<typeof import("../../state/sync/engine").enterRecoveryPhrase>; native: typeof import("../../platform/sync").SyncNative } {
+      const engine = require("../../state/sync/engine");
+      return { ...engine, enterRecoveryPhrase: (folder: string, text: string) => engine.enterRecoveryPhrase(folder, asSecret("syncPhrase", text)), native: require("../../platform/sync").SyncNative };
     },
     get preload(): typeof import("../../state/tabs/prewarm") {
       return require("../../state/tabs/prewarm");

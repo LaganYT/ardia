@@ -6,6 +6,7 @@ export {
   type StripTab,
   type StripGroup,
   type StripState,
+  type StripTrigger,
   type TabStripCommand,
   type TabStripTransaction,
   type PageEngine,
@@ -46,10 +47,12 @@ export const routeLinkTabs = (urls: string[]) => call("tabs.routeLinkTabs", { ur
 export const onTabStripTransaction = (listener: (tx: TabStripTransaction) => void) => on("tabs.strips", listener);
 export const onWindowRequest = (listener: (request: WindowRequest) => void) => on("tabs.windowRequest", listener);
 export const tabStrips = () => call("tabs.strips");
-export type CommitReader = "automation" | "pageBars";
+type CommitReader = "automation" | "pageBars" | "pluginState";
 
 const commitReaders = new Set<CommitReader>();
 let reportsSent: boolean | null = false;
+
+export const pageCommitsFlowing = () => reportsSent === true;
 
 export function reportPageCommits(reader: CommitReader, on: boolean): Promise<null> {
   if (on) commitReaders.add(reader);

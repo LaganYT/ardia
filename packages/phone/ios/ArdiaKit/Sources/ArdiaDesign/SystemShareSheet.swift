@@ -185,8 +185,7 @@
             .foregroundStyle(BrowsePalette.foregroundSecondary)
             .frame(width: 30, height: 30)
         }
-        .buttonStyle(.glass)
-        .buttonBorderShape(.circle)
+        .buttonStyle(LiquidGlassButtonStyle(outline: .circle))
         .accessibilityLabel("Close")
       }
     }
@@ -280,7 +279,7 @@
             .font(.system(size: min(tileSide, Self.largestTile) / 2, weight: .semibold))
             .foregroundStyle(.white)
             .frame(width: min(tileSide, Self.largestTile), height: min(tileSide, Self.largestTile))
-            .background(SharePalette.tile, in: .rect(cornerRadius: 8, style: .continuous))
+            .background(SharePalette.tile, in: .rect(cornerRadius: Radius.concentric(Radius.card, inset: Spacing.page), style: .continuous))
           VStack(alignment: .leading, spacing: 1) {
             title
               .font(.body)

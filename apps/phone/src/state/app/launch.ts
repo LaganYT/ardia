@@ -6,12 +6,12 @@ import { sendDeckCommand } from "../browse/deckCommands";
 import { captureSnapshot, newTab, openArchive, openPage, openSpaces, openTab, showDeck, swipeOrder, switchToNeighbour, useBrowse } from "../browse/store";
 import { openLibrary } from "../library/store";
 import { openPageMenu, showReader } from "../page/actions";
-import { presentSearch } from "../search/store";
+import { dismissSearch, presentSearch } from "../search/store";
 import { startBrowseForMe } from "../browseForMe/store";
 import { presentHeardVoiceSearch } from "../voice/store";
 import { trustSite } from "../settings/actions";
 import { openSettings, settingsRouteFromKey } from "../settings/nav";
-import { acceptsPreference, type ColorChoice } from "../settings/preferences";
+import { acceptsPreference, clampGlassClarity, type ColorChoice } from "../settings/preferences";
 import { currentPreferences, setPreference } from "../settings/store";
 import { closeEveryTab, closeTabById, currentTabs, openNewTab, receiveSentTabs, setIncognito, updateTabById } from "../tabs/store";
 import { deckOrder } from "../tabs/tabsState";
@@ -19,8 +19,9 @@ import { showToast } from "../toasts/store";
 import { pages } from "../../platform/pages";
 import { launchArguments } from "./launchFlags";
 import { isLabBuild } from "../../platform/lab";
+import { markTiming } from "./interactionPerf";
 import { runDeckPullScript } from "../browse/deckPullScript";
-import { DEMO_PRIVATE_URLS, manyTabTitle, sampleToast } from "./launchRules";
+import { DEMO_PRIVATE_URLS, launchSheetClosesSearch, manyTabTitle, sampleToast } from "./launchRules";
 
 
 const DEMO_WARM_BATCH = 3;
@@ -32,11 +33,13 @@ export function applyLaunchSettings() {
   if (!args.isDemo) return;
   if (!args.showsOnboarding) setPreference("hasFinishedOnboarding", true);
   if (args.restingStart) setPreference("autoOpensKeyboard", false);
+  if (args.collapseBar) setPreference("collapsesBottomBar", true);
   const color = args.color?.toLowerCase() ?? null;
   if (color === "custom" && !currentPreferences().customTheme) setPreference("customTheme", demoTheme());
   if (color && acceptsPreference("colorChoice", color)) setPreference("colorChoice", color as ColorChoice);
   if (args.interfaceStyle && acceptsPreference("interfaceStyle", args.interfaceStyle)) setPreference("interfaceStyle", args.interfaceStyle as InterfaceStyleChoice);
   if (args.colorScheme && acceptsPreference("schemeChoice", args.colorScheme)) setPreference("schemeChoice", args.colorScheme as SchemeChoice);
+  if (args.glassClarity && acceptsPreference("glassClarity", args.glassClarity)) setPreference("glassClarity", clampGlassClarity(Number(args.glassClarity)));
 }
 
 export function runLaunchScenario() {
@@ -101,6 +104,7 @@ async function runLaunchHooks(args: LaunchArguments) {
   await wait(LAUNCH_TIMING.sheetMs);
   if (args.browseResearch !== null) startBrowseForMe(args.browseResearch);
   if (args.voiceHeard !== null) presentHeardVoiceSearch(args.voiceHeard);
+  if (launchSheetClosesSearch(args)) dismissSearch();
   if (args.opensSettings || args.openSheet === "settings") openSettings();
   const page = args.settingsPage === null ? null : settingsRouteFromKey(args.settingsPage);
   if (page) openSettings(page);
@@ -110,7 +114,7 @@ async function runLaunchHooks(args: LaunchArguments) {
   if (args.toast === null) return;
   await wait(LAUNCH_TIMING.toastMs - LAUNCH_TIMING.sheetMs);
   const toast = sampleToast(args.toast);
-  if (toast) showToast(toast.message, toast.icon);
+  if (toast) showToast(toast);
 }
 
 async function runDeckScript(script: string) {
@@ -173,6 +177,12 @@ async function deckStep({ kind, argument }: DeckStep) {
       if (selected) openTab(selected);
       return;
     }
+    case "goincognito":
+      setIncognito(true);
+      return;
+    case "goregular":
+      setIncognito(false);
+      return;
     case "incognito":
       for (const url of DEMO_PRIVATE_URLS) openNewTab({ url, origin: "typed", isPrivate: true });
       await showDeck();
@@ -207,6 +217,27 @@ async function deckStep({ kind, argument }: DeckStep) {
         const tab = openNewTab({ url: `https://en.wikipedia.org/wiki/Special:Random?n=${index}`, origin: "typed", isPrivate: false, selecting: false });
         updateTabById(tab.id, { title: manyTabTitle(index) });
       }
+      return;
+    case "scheme":
+      if (!argument || !acceptsPreference("schemeChoice", argument)) return;
+      markTiming(`scheme ${argument}`);
+      setPreference("schemeChoice", argument as SchemeChoice);
+      return;
+    case "color":
+      if (!argument || !acceptsPreference("colorChoice", argument)) return;
+      markTiming(`color ${argument}`);
+      setPreference("colorChoice", argument as ColorChoice);
+      return;
+    case "swipe": {
+      const id = neighbourAt(swipeOrder(), currentTabs().selectedId, Number(argument) || 1);
+      if (!id) return;
+      markTiming("tab swipe");
+      switchToNeighbour(id, true);
+      return;
+    }
+    case "plus":
+      markTiming("plus press");
+      newTab();
       return;
     default:
       console.log(`ardia-launch deck step ${kind} is unknown; skipped`);

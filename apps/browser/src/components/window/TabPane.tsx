@@ -31,6 +31,8 @@ import type { PageBarMatch } from "../../state/plugins/pageBar";
 import { PageOverlays } from "./PageOverlays";
 import { useProfileTheme } from "./ThemeScope";
 import { markNewTabPane } from "../../state/omnibox/newTabMarks";
+import { useNewTabKeptForPage } from "../../state/tabs/newTabKeep";
+import { continuousCorners } from "../ui";
 
 const LINGERING_PANE = "ardia.lingeringPane";
 
@@ -110,6 +112,8 @@ export const TabPane = memo(function TabPane({
   useLayoutEffect(() => {
     if (isNewTab) markNewTabPane(tabId, `visible ${visible} small ${small} split ${inSplit} card ${emptyCard}`);
   }, [visible, isNewTab, small, inSplit, emptyCard]);
+  const newTabPageShown = visible && isNewTab && !small && !inSplit && !emptyCard;
+  const keptNewTab = useNewTabKeptForPage(tabId, newTabPageShown, visible && !isNewTab, own.appPage);
   const prewarmed = usePrewarm(visible && isNewTab && !emptyCard && !mounted && !small && !inSplit);
   const toolbar = chrome.kind !== "none";
   const bar = paneBar(chrome, { visible, fullscreen, lingering });
@@ -140,7 +144,7 @@ export const TabPane = memo(function TabPane({
       style={{
         position: "absolute",
         ...(fills ? { left: 0, top: 0, right: 0, bottom: 0 } : { left: frame.x, top: frame.y, width: frame.width, height: frame.height }),
-        borderRadius: fullscreen ? 0 : cardRadius,
+        ...continuousCorners(fullscreen ? 0 : cardRadius),
         overflow: "hidden",
         opacity: covered ? 0 : 1,
         zIndex: lingering ? -1 : undefined,
@@ -159,9 +163,9 @@ export const TabPane = memo(function TabPane({
           {shareBar && <ShareBar tabId={tabId} found={share} />}
           <View style={{ flex: 1 }}>
             {(mounted || prewarmed) && <TabWebView tabId={tabId} visible={visible && !newTabShown && !isNewTab} selected={focused} warm={!!warm && !newTabShown && !isNewTab} />}
-            {visible && isNewTab && !small && (
-              <NewTabDropArea contentAreaOf={tabId} accepting={!covered && !lingering}>
-                {inSplit ? <SplitEmptyState tabId={tabId} focused={focused} /> : emptyCard ? <EmptyCard windowId={windowId} tabId={tabId} /> : <NewTabPage key={tabId} tabId={tabId} toolbar={toolbar} />}
+            {((visible && isNewTab && !small) || keptNewTab) && (
+              <NewTabDropArea contentAreaOf={tabId} accepting={!keptNewTab && !covered && !lingering} kept={keptNewTab}>
+                {!keptNewTab && inSplit ? <SplitEmptyState tabId={tabId} focused={focused} /> : !keptNewTab && emptyCard ? <EmptyCard windowId={windowId} tabId={tabId} /> : <NewTabPage key={tabId} tabId={tabId} toolbar={toolbar} kept={keptNewTab} />}
               </NewTabDropArea>
             )}
             {visible && own.appPage && <InternalPage contentAreaOf={tabId} />}

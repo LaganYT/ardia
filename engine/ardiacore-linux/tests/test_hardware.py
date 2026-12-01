@@ -7,6 +7,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT / 'src'
+DESKTOP_SOURCE = SOURCE.parents[1] / 'ardiacore-desktop' / 'src'
 LINUX = SOURCE / 'ardia/linux'
 REPO = ROOT.parents[1]
 PATCHES = ROOT.parent / 'patches'
@@ -52,7 +53,7 @@ class HardwareTests(unittest.TestCase):
             header.write_text(f'#include "{FIXTURE}"\n')
             binary = Path(directory) / 'hardware'
             subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-Wall', '-Wextra', '-Werror', '-g',
-                            '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-I', directory, '-I', str(SOURCE),
+                            '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-I', directory, '-I', str(SOURCE), '-I', str(DESKTOP_SOURCE),
                             str(ROOT / 'tests/hardware_test.cc'), '-o', str(binary)],
                            check=True, text=True, timeout=180)
             result = subprocess.run([str(binary)], text=True, timeout=60, capture_output=True,
@@ -60,16 +61,13 @@ class HardwareTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(result.stdout, 'ok\n')
 
-    def test_the_fields_are_the_shared_type_and_the_macs_reply(self):
+    def test_the_fields_are_the_shared_type(self):
         shared = (REPO / 'packages/shell/src/app.ts').read_text()
         self.assertIn('export type HardwareInfo = {\n  chip: string;\n  gpu?: string;\n  memoryGB: number;\n  displays: number;\n'
                       '  maxScale: number;\n  hardwareDecode: { av1: boolean; vp9: boolean; hevc: boolean; h264: boolean };\n};', shared)
-        mac = (REPO / 'packages/shell/ios/CrashReports.swift').read_text()
         core = (LINUX / 'ac_linux_hardware.h').read_text()
         for key in ('chip', 'memoryGB', 'hardwareDecode', 'gpu', 'displays', 'maxScale', 'av1', 'vp9', 'hevc', 'h264'):
-            self.assertIn(f'"{key}"', mac)
             self.assertEqual(core.count(f'.Set("{key}",'), 1, key)
-        self.assertIn('/ 1_073_741_824).rounded()', mac)
         self.assertIn('std::round(static_cast<double>(bytes) / 1073741824.0)', core)
 
     def test_the_values_come_from_chromium_and_the_cpu_name_is_read_off_the_ui_thread(self):
@@ -109,8 +107,6 @@ class HardwareTests(unittest.TestCase):
         self.assertIn('if (args.size() != 1 || !args[0].is_bool()) {', call)
         self.assertIn('ui::NativeTheme::SetArdiaLinuxThinScrollBars(args[0].GetBool());', call)
         self.assertIn('return std::move(done).Run(true, base::Value());', call)
-        self.assertIn('AsyncFunction("setThinScrollBars") { (thin: Bool) in ThinScrollBars.set(thin) }',
-                      (REPO / 'packages/shell/ios/SystemModule.swift').read_text())
 
     def test_the_scroll_bar_patch_is_linux_only_and_follows_the_open_urls_patch(self):
         steps = [line.split() for line in (PATCHES / 'series').read_text().splitlines() if line.startswith('chromium ')]

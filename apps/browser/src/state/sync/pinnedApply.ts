@@ -1,10 +1,11 @@
 import type { ApplyRecords } from "../../platform/sync";
-import { useBrowser } from "../browser/store";
+import { useBrowser, type BrowserState } from "../browser/store";
 import { depthsIn, leaveGroups, orderSections, syncGroupOrder, withParent } from "../groups/groups";
 import { makeTab, newId, pinKeyOf, ROW_PIN } from "../browser/model";
-import { noteRemotePinDeletion } from "../pins/tabCleanup";
+import { noteRemotePinDeletion } from "../pins/clearedTabs";
 import { type PinSyncEntry } from "../pins/pinChoices";
 import { adoptParkedPins, parkWindowPins } from "../pins/parkedPins";
+import { keepsLastPage } from "../pins/pinHomes";
 import { arrangePinnedArea } from "../pins/pinnedArea";
 import { fromSync } from "../pins/pinOrderChoices";
 import { removeTabs } from "../tabs/tabs";
@@ -27,9 +28,31 @@ import {
   type PinValue,
 } from "./pinRecords";
 import { homeWindow, store, type Window } from "./pinnedSyncState";
-import { ASLEEP, hasPage, isAsleep } from "../tabs/pageSession";
+import { ASLEEP, hasPage, isAsleep, withWake } from "../tabs/pageSession";
 
-export function applyPinned(profileId: string, visible: Map<string, unknown>, changed: Set<string>, base: (key: string) => unknown, records: ApplyRecords): boolean | void {
+export type PinPageWrites = (written: Map<string, Set<string>>) => void;
+
+function pagesWritten(profileId: string, prev: BrowserState, next: BrowserState): Map<string, Set<string>> {
+  const written = new Map<string, Set<string>>();
+  const add = (key: string, url: string) => {
+    const urls = written.get(key);
+    if (urls) urls.add(url);
+    else written.set(key, new Set([url]));
+  };
+  for (const t of Object.values(next.tabs)) if (t.profileId === profileId && prev.tabs[t.id]?.url !== t.url) add(pinKeyOf(t), t.url);
+  const parkedBefore = new Map((prev.parkedPins[profileId]?.tabs ?? []).map((p) => [p.id, p.url]));
+  for (const p of next.parkedPins[profileId]?.tabs ?? []) if (parkedBefore.get(p.id) !== p.url) add(p.id, p.url);
+  return written;
+}
+
+export function applyPinned(
+  profileId: string,
+  visible: Map<string, unknown>,
+  changed: Set<string>,
+  base: (key: string) => unknown,
+  records: ApplyRecords,
+  pageWrites?: PinPageWrites,
+): boolean | void {
   if ([...changed].every((k) => k.startsWith(PIN_ROW))) return true;
   const pinItem = (k: string) => k.startsWith(PIN_TAB) || k.startsWith(PIN_GROUP) || k.startsWith(`${PIN_NEST}g:`);
   if ([...changed].some((k) => pinItem(k) && !visible.has(k))) noteRemotePinDeletion(profileId);
@@ -235,7 +258,7 @@ export function applyPinned(profileId: string, visible: Map<string, unknown>, ch
         pinnedUrl: group ? (pinnedMember.has(id) ? old.pinnedUrl || syncedHomeIn(base, pinKeyOf(old)) : syncedHomeIn(base, pinKeyOf(old)) || old.pinnedUrl) || v.u || null : v.u,
         customTitle: v.t,
         customIcon: v.i,
-        ...(isAsleep(old) ? { url: v.u, title: v.ti } : {}),
+        ...(isAsleep(old) && !keepsLastPage(s.settings, old) ? { url: v.u, title: v.ti, ...(old.url === v.u ? {} : { page: withWake(old.page, undefined) }) } : {}),
       };
       note(pinKeyOf(tabs[id]!), id);
       continue;
@@ -317,12 +340,14 @@ export function applyPinned(profileId: string, visible: Map<string, unknown>, ch
   let { parkedPins } = s;
   const parkWindow = windows[PARK];
   if (parkWindow) {
-    parkedPins = parkWindowPins(parkedPins, parkWindow, { tabs, groups, history: s.history, profiles: s.profiles });
+    parkedPins = parkWindowPins(parkedPins, parkWindow, { tabs, groups, history: s.history, profiles: s.profiles, settings: s.settings });
     for (const id of parkWindow.tabIds) delete tabs[id];
     groups = Object.fromEntries(Object.entries(groups).filter(([, g]) => g.windowId !== PARK));
     delete windows[PARK];
   }
   const { find, splits, selection, windowOrder, windowUi } = s;
   const pinSync = noted.size ? { ...s.pinSync, [profileId]: { ...s.pinSync[profileId], ...Object.fromEntries(noted) } } : s.pinSync;
+  const prev = useBrowser.getState();
   fromSync(() => useBrowser.setState({ tabs, windows, groups, find, splits, selection, windowOrder, windowUi, parkedPins, pinSync }));
+  pageWrites?.(pagesWritten(profileId, prev, useBrowser.getState()));
 }

@@ -8,6 +8,8 @@ import { readerState as readerFor, type ReaderState } from "../reader/reader";
 import { peekTabId } from "../peek/peek";
 import { canHideElements } from "../site/hiddenElements";
 import { splitOf } from "../splits/splits";
+import { paneNeighbor } from "../splits/layout";
+import { SPLIT_PANE_MOVES } from "../splits/actions";
 import { canGoBack, canGoForward } from "../tabs/navigation";
 import { liveReachOf, shownLiveOf } from "../tabs/tabLive";
 import type { Bookmarks, BookmarkNode, Tab } from "../browser/types";
@@ -92,9 +94,13 @@ export function menuState(s: BrowserState, liveOfTab = (id: string) => shownLive
   const regularWindows = s.windowOrder.filter((id) => s.windows[id]!.kind !== "private" && s.windows[id]!.kind !== "small");
 
   const disabled: string[] = [];
-  if (!tab || !splitOf(s, tab.id)) disabled.push("focusNextPane", "focusPreviousPane");
-  if (w && tabLayoutOf(s, w.id) === "top") disabled.push("toggleAddressBar", "toggleSidebarSide");
+  const split = tab && splitOf(s, tab.id);
+  if (!tab || !split) disabled.push("focusNextPane", "focusPreviousPane");
+  for (const [command, direction] of Object.entries(SPLIT_PANE_MOVES)) if (!tab || !split || !paneNeighbor(split, tab.id, direction)) disabled.push(command);
+  const inSidebar = !w || tabLayoutOf(s, w.id) === "sidebar";
+  if (!inSidebar) disabled.push("toggleAddressBar", "toggleSidebarSide");
   if (s.settings.minimalismMode) disabled.push("toggleAddressBar");
+  if (s.settings.minimalismMode || (inSidebar && s.settings.addressBar === "sidebar")) disabled.push("toggleCompactToolbar");
   if (!w) disabled.push(...WINDOW_COMMANDS);
   else {
     if (!page?.url) disabled.push(...PAGE_COMMANDS);
@@ -102,7 +108,7 @@ export function menuState(s: BrowserState, liveOfTab = (id: string) => shownLive
     if (!page || !canGoBack(page.id, live, s)) disabled.push("back");
     if (!page || !canGoForward(page.id, live)) disabled.push("forward");
     if (!live.isLoading) disabled.push("stop");
-    if (w.kind === "private") disabled.push("moveTabToProfile", "moveTabToWindow", "switchProfile", "nextProfile", "previousProfile");
+    if (w.kind === "private") disabled.push("moveTabToProfile", "moveTabToWindow", "switchProfile", "nextProfile", "previousProfile", "setBookmarksBar", "toggleBookmarksBar");
     else if (tab) disabled.push(`moveTabToProfile:${tab.profileId}`);
     if (regularWindows.length < 2) disabled.push("mergeAllWindows");
   }
@@ -114,7 +120,11 @@ export function menuState(s: BrowserState, liveOfTab = (id: string) => shownLive
   const checked = settingChecks(s.settings);
   if (s.settings.addressBar === "sidebar") checked.push("toggleAddressBar");
   if (s.settings.sidebarSide === "right") checked.push("toggleSidebarSide");
-  if (tabLayoutOf(s, windowId) === "sidebar") checked.push("toggleTabLayout");
+  if (tabLayoutOf(s, windowId) === "sidebar") {
+    checked.push("toggleTabLayout", s.settings.sidebarSide === "right" ? "setTabLayout:sidebarRight" : "setTabLayout:sidebarLeft");
+  } else {
+    checked.push("setTabLayout:top");
+  }
   if (w && !tabsShownIn(s, w.id)) checked.push("toggleSidebar");
 
   const titles: Record<string, string> = {};
@@ -169,6 +179,9 @@ export function menuState(s: BrowserState, liveOfTab = (id: string) => shownLive
     mouseShortcuts: menuBarMouseBindings(s),
     extensions: extensionMenu(s, windowId) };
 }
+
+export const shortcutListKey = ({ profiles, extensions }: Pick<MenuState, "profiles" | "extensions">): string =>
+  JSON.stringify([profiles.map((p) => [p.id, p.title]), (extensions ?? []).map((e) => [e.id, e.title])]);
 
 export type MenuReads = { keys: ReadonlySet<keyof BrowserState>; tabs: RecordReads };
 

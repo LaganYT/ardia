@@ -320,6 +320,7 @@ pub struct AppCoordinator {
     pub(crate) launch_config_pending: AtomicBool,
     pending_urls: Mutex<Vec<crate::counted::Counted<(String, Batch)>>>,
     link_batches: Mutex<crate::links::LinkBatches>,
+    pub(crate) web_app_windows: Mutex<crate::web_apps::WebAppWindows>,
     next_link_batch: std::sync::atomic::AtomicU64,
     platform_focus: Mutex<Option<WindowId>>,
     store_subscription: Mutex<Option<ardia_state::Subscription>>,
@@ -408,6 +409,7 @@ impl AppCoordinator {
             launch_config_pending: AtomicBool::new(reads_config_at_launch),
             pending_urls: Mutex::new(Vec::new()),
             link_batches: Mutex::new(crate::links::LinkBatches::default()),
+            web_app_windows: Mutex::new(crate::web_apps::WebAppWindows::default()),
             next_link_batch: std::sync::atomic::AtomicU64::new(1),
             platform_focus: Mutex::new(None),
             store_subscription: Mutex::new(None),
@@ -1500,6 +1502,16 @@ impl AppCoordinator {
     }
 
     pub fn open_url_at(&self, url: &str, batch: Batch) {
+        if crate::web_apps::is_launch_link(url) {
+            match crate::web_apps::parse_launch_link(url) {
+                Some(link) => self.open_web_app(link),
+                None => {
+                    ardia_telemetry::counts::count("incoming_links_refused");
+                    log::info!("refused an app link that doesn't name a web page");
+                }
+            }
+            return self.settle_link(batch, None);
+        }
         let state = self.store.snapshot();
         let scripted =
             state.settings.allow_javascript_from_apple_events && crate::links::runs_javascript(url);

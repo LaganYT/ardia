@@ -81,6 +81,7 @@ fn app_commands_from_the_keyboard_reach_the_app(cx: &mut TestAppContext) {
     for id in [
         "caretBrowsing",
         "emailPageLocation",
+        "installApp",
         "taskManager",
         "releaseNotes",
         "copyDiagnostics",

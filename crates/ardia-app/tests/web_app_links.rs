@@ -133,7 +133,7 @@ fn installing_needs_a_web_page_in_a_window_of_the_installed_app() {
     let tab = h
         .app
         .dispatch_action(Action::NewTab {
-            window: window.clone(),
+            window,
             tab: NewTab {
                 url: Some("https://docs.example/".into()),
                 ..NewTab::default()

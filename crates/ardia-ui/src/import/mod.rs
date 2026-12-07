@@ -338,7 +338,14 @@ impl ImportWindowView {
     fn sync(&mut self, _: Topics, window: &mut Window, cx: &mut Context<Self>) {
         self.state = self.host.store().snapshot();
         crate::scale::sync(&self.state, cx);
-        self.look.refresh(&self.state, "", window.appearance());
+        if self.look.refresh(&self.state, "", window.appearance()) {
+            self.backdrop.aim(
+                self.look.backdrop(crate::window::looks_active(window)),
+                false,
+                Instant::now(),
+            );
+        }
+        self.backdrop.apply(window, Instant::now());
         if self
             .target
             .as_ref()
@@ -1342,7 +1349,7 @@ fn target_picker(view: &ImportWindowView) -> gpui::AnyElement {
         .when(view.target_menu, |this| {
             this.child(
                 gpui::deferred(
-                    popover("import-target-menu", false, 180., &p)
+                    popover("import-target-menu", p.glass, 180., &p)
                         .absolute()
                         .bottom(px(26.))
                         .right_0()
@@ -1946,6 +1953,7 @@ impl Render for ImportWindowView {
         };
         div()
             .id("import-window")
+            .children(self.backdrop.fallback(window))
             .key_context("ArdiaWindow ImportWindow")
             .track_focus(&self.focus)
             .size_full()

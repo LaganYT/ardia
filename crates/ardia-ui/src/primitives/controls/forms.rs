@@ -239,7 +239,12 @@ impl RenderOnce for Toggle {
             .flex_none()
             .p(px(SWITCH_HIT_SLOP))
             .m(px(-SWITCH_HIT_SLOP))
-            .when(self.disabled, |this| this.opacity(DISABLED_OPACITY))
+            .when(self.disabled, |this| {
+                this.opacity(DISABLED_OPACITY)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            })
             .when_some(handler, |this, handler| {
                 this.on_click(move |_, window, cx| {
                     cx.stop_propagation();
@@ -473,6 +478,7 @@ pub struct Segmented {
     options: SmallVec<[(SharedString, Option<Icon>); 4]>,
     selected: usize,
     fill: bool,
+    disabled: bool,
     p: Palette,
     on_select: Option<ValueHandler<usize>>,
 }
@@ -484,6 +490,7 @@ impl Segmented {
             options: SmallVec::new(),
             selected,
             fill: false,
+            disabled: false,
             p: *p,
             on_select: None,
         }
@@ -496,6 +503,11 @@ impl Segmented {
 
     pub fn fill(mut self, fill: bool) -> Self {
         self.fill = fill;
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
         self
     }
 
@@ -531,7 +543,9 @@ impl RenderOnce for Segmented {
         if thumb.is_some() {
             window.request_animation_frame();
         }
-        let handler = self.on_select;
+        let disabled = self.disabled;
+        let handler = self.on_select.filter(|_| !disabled);
+        let press = (!disabled).then_some(press_scale::CONTROL);
         let fill = self.fill;
         let thumb_radius = seg::segment_radius();
         let row_origin = Rc::clone(&row_left);
@@ -540,7 +554,7 @@ impl RenderOnce for Segmented {
                 pressing(
                     div().id(("segment", index)),
                     press_key(&self.id, format!("segment-{index}")),
-                    Some(press_scale::CONTROL),
+                    press,
                     window,
                     cx,
                 )
@@ -555,6 +569,12 @@ impl RenderOnce for Segmented {
             .border(px(seg::INSET))
             .border_color(p.control_border)
             .p(px(seg::INSET))
+            .when(disabled, |this| {
+                this.opacity(DISABLED_OPACITY)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            })
             .child(
                 div()
                     .relative()
@@ -596,6 +616,7 @@ impl RenderOnce for Segmented {
                                 segment
                                     .a11y_button(label.clone())
                                     .aria_selected(on)
+                                    .aria_disabled(disabled)
                                     .relative()
                                     .h(px(seg::HEIGHT))
                                     .flex()
@@ -795,6 +816,8 @@ impl RenderOnce for Checkbox {
         let checked = self.checked;
         let on = checked || self.mixed;
         let interactive = self.on_toggle.is_some() && !self.disabled;
+        let focus = keyboard_focus(&self.id, interactive, window, cx);
+        let ring = interactive && focus.is_focused(window);
         let (row, pressed) = pressing(
             div().id(self.id.clone()),
             press_key(&self.id, "check"),
@@ -802,6 +825,11 @@ impl RenderOnce for Checkbox {
             window,
             cx,
         );
+        let row = keyboard_only(row, &focus);
+        let ring_corner = match self.look {
+            CheckLook::Ring => self.size.ring().0 / 2.0,
+            CheckLook::Form => radius::control(),
+        };
         let face = match self.look {
             CheckLook::Ring => ring_check(self.id.clone(), on, self.size, &p, window, cx),
             CheckLook::Form => div()
@@ -823,7 +851,12 @@ impl RenderOnce for Checkbox {
                 .into_any_element(),
         };
         let label = self.label;
-        let face = press_scaled(div().flex_none().child(face), pressed.scale);
+        let face = press_scaled(
+            div().flex_none().relative().child(face).when(ring, |this| {
+                this.child(focus_ring(p.form_accent, ring_corner, false))
+            }),
+            pressed.scale,
+        );
         row.when(!label.is_empty(), |row| {
             row.a11y(Role::CheckBox, label.clone())
                 .aria_disabled(self.disabled)
@@ -837,7 +870,12 @@ impl RenderOnce for Checkbox {
         .gap(px(space::M))
         .text_size(px(type_size::body()))
         .text_color(p.text)
-        .when(self.disabled, |this| this.opacity(DISABLED_OPACITY))
+        .when(self.disabled, |this| {
+            this.opacity(DISABLED_OPACITY)
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+        })
         .when_some(self.on_toggle.filter(|_| interactive), |this, handler| {
             this.on_click(move |_, window, cx| handler(!checked, window, cx))
         })
@@ -1233,8 +1271,10 @@ impl RenderOnce for PopUp {
         if !self.native {
             return self.desktop(window, cx).into_any_element();
         }
-        let base = div()
-            .id(self.id)
+        let focus = keyboard_focus(&self.id, enabled && self.on_click.is_some(), window, cx);
+        let ring = enabled && self.on_click.is_some() && focus.is_focused(window);
+        let base = keyboard_only(div().id(self.id), &focus)
+            .relative()
             .a11y_maybe(Role::Button, self.label)
             .aria_disabled(self.disabled)
             .aria_value(self.title.clone())
@@ -1245,7 +1285,12 @@ impl RenderOnce for PopUp {
             .items_center()
             .text_size(px(type_size::body()))
             .text_color(p.text)
-            .when(self.disabled, |this| this.opacity(DISABLED_OPACITY))
+            .when(self.disabled, |this| {
+                this.opacity(DISABLED_OPACITY)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            })
             .when(enabled, |this| {
                 this.hover(move |style| style.bg(p.control_hover))
                     .active(move |style| style.bg(p.control_pressed))
@@ -1269,6 +1314,9 @@ impl RenderOnce for PopUp {
                     .justify_center()
                     .child(icon(Icon::ChevronUpDown, m::PLAIN_GLYPH, p.text_secondary)),
             )
+            .when(ring, |this| {
+                this.child(focus_ring(p.form_accent, radius::control(), false))
+            })
             .into_any_element()
     }
 }
@@ -1279,6 +1327,8 @@ impl PopUp {
         let p = self.p;
         let enabled = !self.disabled;
         let key = press_key(&self.id, "pop-up");
+        let focus = keyboard_focus(&self.id, enabled && self.on_click.is_some(), window, cx);
+        let ring = enabled && self.on_click.is_some() && focus.is_focused(window);
         let (element, shown) = pressing(
             div()
                 .id(self.id)
@@ -1322,13 +1372,22 @@ impl PopUp {
                     .justify_center()
                     .child(icon(Icon::ChevronUpDown, m::INDICATOR_GLYPH, p.on_accent)),
             );
-        element
+        keyboard_only(element, &focus)
             .flex_none()
-            .when(self.disabled, |this| this.opacity(DISABLED_OPACITY))
+            .relative()
+            .when(self.disabled, |this| {
+                this.opacity(DISABLED_OPACITY)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            })
             .when_some(self.on_click.filter(|_| enabled), |this, handler| {
                 this.on_click(move |event, window, cx| handler(event, window, cx))
             })
             .child(press_scaled(body, shown.scale))
+            .when(ring, |this| {
+                this.child(focus_ring(p.form_accent, radius::control(), false))
+            })
     }
 }
 

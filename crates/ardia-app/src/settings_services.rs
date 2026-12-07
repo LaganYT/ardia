@@ -73,6 +73,14 @@ impl SettingsServices {
             self.asked.remove(query);
         }
     }
+
+    pub fn forget_profile(&mut self, profile: &ProfileId) {
+        self.values
+            .entries
+            .retain(|query, _| query.profile() != Some(profile));
+        self.asked.retain(|query| query.profile() != Some(profile));
+        self.unlocked.remove(profile);
+    }
 }
 
 pub fn origin_of_login(url: &str) -> String {
@@ -193,6 +201,9 @@ impl AppCoordinator {
                 let _ = me.resolve_profile(&profile);
                 return;
             };
+            let expected_folder =
+                crate::reconcile::canonical_profile_folder(&me.store().snapshot(), &profile);
+            let expected_gen = me.bridge.lock().profile_generation(&profile);
             let services = ardia_engine::Services::new(engine.as_ref(), &dir);
             let asked_at = Instant::now();
             let reply = match &query {
@@ -211,12 +222,37 @@ impl AppCoordinator {
             };
             ardia_profile::record_latency_since(ardia_profile::Span::SettingsQuery, asked);
             {
+                let current_state = me.store().snapshot();
                 let mut bridge = me.bridge.lock();
+                if !current_state.profiles.contains_key(&profile)
+                    || crate::reconcile::canonical_profile_folder(&current_state, &profile)
+                        != expected_folder
+                    || bridge.profile_generation(&profile) != expected_gen
+                {
+                    return;
+                }
                 let services = &mut bridge.settings_services;
                 match reply {
                     Ok(value) => {
                         if matches!(query, SettingsQuery::Passwords(_)) {
                             note_password_list_shown(&value, asked_at.elapsed());
+                        }
+                        if matches!(query, SettingsQuery::Extensions(_))
+                            && let Some(rows) = value.get("extensions").and_then(Value::as_array)
+                        {
+                            let recovered = rows
+                                .iter()
+                                .filter(|row| {
+                                    row["location"].as_str() == Some("FROM_STORE")
+                                        && row["fromWebStore"].as_bool() != Some(true)
+                                })
+                                .count();
+                            if recovered != 0 {
+                                ardia_telemetry::counts::add(
+                                    "extension_settings_store_sources_recovered",
+                                    recovered as u64,
+                                );
+                            }
                         }
                         let value = shaped_reply(&query, value);
                         services.values.insert(query, value);
@@ -304,12 +340,23 @@ impl AppCoordinator {
             let _ = self.resolve_profile(&profile);
             return;
         };
+        let expected_folder =
+            crate::reconcile::canonical_profile_folder(&self.store().snapshot(), &profile);
+        let expected_gen = self.bridge.lock().profile_generation(&profile);
         let me = self.weak();
         self.spawn(async move {
             let found = read.await;
             let Some(me) = me.upgrade() else {
                 return;
             };
+            let current_state = me.store().snapshot();
+            if !current_state.profiles.contains_key(&profile)
+                || crate::reconcile::canonical_profile_folder(&current_state, &profile)
+                    != expected_folder
+                || me.bridge.lock().profile_generation(&profile) != expected_gen
+            {
+                return;
+            }
             let filters = match found {
                 Ok(filters) => filters,
                 Err(problem) => {
@@ -353,6 +400,51 @@ impl AppCoordinator {
                 me.hidden_elements_changed_for_settings();
             }
             let _ = answer.send(result.map(|()| json!({})));
+        });
+        reply
+    }
+
+    fn read_user_filters_for_settings(&self, profile: &ProfileId) -> CallReply {
+        let Some(read) = self.profile_user_filters(profile) else {
+            return refused("the profile isn't open");
+        };
+        let (answer, reply) = oneshot::channel();
+        self.spawn(async move {
+            let result = read.await.and_then(|value| match value {
+                Value::String(_) => Ok(value),
+                _ => Err("uBlock Origin gave no filters".to_owned()),
+            });
+            let _ = answer.send(result);
+        });
+        reply
+    }
+
+    fn save_user_filters_for_settings(
+        &self,
+        profile: &ProfileId,
+        expected: &str,
+        text: &str,
+    ) -> CallReply {
+        let Some(save) = self.save_profile_user_filters(profile, expected, text) else {
+            return refused("the profile isn't open");
+        };
+        let (answer, reply) = oneshot::channel();
+        let me = self.weak();
+        self.spawn(async move {
+            let result = save.await;
+            match &result {
+                Ok(_) => {
+                    ardia_telemetry::counts::count("content_blocker_user_filters_saved");
+                    if let Some(me) = me.upgrade() {
+                        me.hidden_elements_changed_for_settings();
+                        me.refresh_content_blocker();
+                    }
+                }
+                Err(_) => {
+                    ardia_telemetry::counts::count("content_blocker_user_filters_save_failures");
+                }
+            }
+            let _ = answer.send(result.map(|_| json!({})));
         });
         reply
     }
@@ -540,6 +632,16 @@ impl AppCoordinator {
             SettingsCall::RestoreHiddenElements { profile, filters } => {
                 return self.restore_hidden_for_settings(profile, filters.clone());
             }
+            SettingsCall::ReadUserFilters(profile) => {
+                return self.read_user_filters_for_settings(profile);
+            }
+            SettingsCall::SaveUserFilters {
+                profile,
+                expected,
+                text,
+            } => {
+                return self.save_user_filters_for_settings(profile, expected, text);
+            }
             SettingsCall::AddExtensionFromLink(profile) => {
                 return self.add_extension_from_link(profile);
             }
@@ -708,9 +810,9 @@ impl AppCoordinator {
                         .and_then(|r| r.map_err(shown_error)),
                     None => Err("the profile isn't open".to_owned()),
                 },
-                SettingsCall::SetZoom { host, level, .. } => services
+                SettingsCall::ResetZoom { host, .. } => services
                     .sites()
-                    .set_zoom(&host, level)
+                    .reset_zoom(&host)
                     .await
                     .map_err(shown_error),
                 SettingsCall::SetExtensionEnabled { id, enabled, .. } => services
@@ -742,6 +844,8 @@ impl AppCoordinator {
                 | SettingsCall::ViewMyData
                 | SettingsCall::RevokeApproval(_)
                 | SettingsCall::RestoreHiddenElements { .. }
+                | SettingsCall::ReadUserFilters(_)
+                | SettingsCall::SaveUserFilters { .. }
                 | SettingsCall::AddExtensionFromLink(_)
                 | SettingsCall::ChooseUnpackedExtension(_) => Err("unreachable".to_owned()),
             };
@@ -856,12 +960,9 @@ pub fn export_local_copy(
     let path = local_copy_path(folder, &crate::report_local::utc_day(now));
     std::fs::write(&path, &data).map_err(|e| e.to_string())?;
     let bytes = data.len();
-    #[cfg(target_os = "macos")]
     if reveal {
-        let _ = ardia_engine::macos::platform::reveal_in_finder(std::slice::from_ref(&path));
+        crate::native_ui::reveal_path(&path.to_string_lossy());
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = reveal;
     Ok(json!({ "lines": lines, "bytes": bytes, "path": path.to_string_lossy() }))
 }
 

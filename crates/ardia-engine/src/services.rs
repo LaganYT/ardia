@@ -22,10 +22,12 @@ pub const SECRET_SERVICES: &[&str] = &[
     "ac_passwords_page_fill",
     "ac_passwords_page_submitted",
     "ac_passwords_page_update",
+    "ac_passwords_remove_synced",
     "ac_passwords_replace",
     "ac_passwords_reveal",
     "ac_passwords_update",
 ];
+pub const DESKTOP_SECRET_SERVICES: &[&str] = &["ac_tab_resolve_password"];
 pub const SECRET_REPLY_ERRORS: &[&str] = &[
     "Chrome didn't save the change",
     "Could not change the password",
@@ -84,6 +86,7 @@ impl ServiceName {
 
     pub fn is_secret(&self) -> bool {
         SECRET_SERVICES.contains(&self.0.as_str())
+            || DESKTOP_SECRET_SERVICES.contains(&self.0.as_str())
     }
 
     pub fn is_registered(&self) -> bool {
@@ -643,6 +646,15 @@ impl<E: BrowserEngine + ?Sized> Sites<'_, E> {
             .call("ac_zoom_set", json!({ "host": host, "level": level }))
     }
 
+    pub fn reset_zoom(&self, host: &str) -> Reply<Value> {
+        self.0
+            .call("ac_zoom_set", json!({ "host": host, "reset": true }))
+    }
+
+    pub fn set_default_zoom(&self, level: f64) -> Reply<Value> {
+        self.0.call("ac_zoom_default", json!({ "level": level }))
+    }
+
     pub fn read_storage(&self, origin: &str) -> Reply<Value> {
         self.0
             .call("ac_local_storage_read", json!({ "origin": origin }))
@@ -715,13 +727,6 @@ impl<E: BrowserEngine + ?Sized> ContentBlocker<'_, E> {
         self.0.call(
             "ac_extension_dnr_update_static_rules",
             json!({ "id": extension_id, "options": options }),
-        )
-    }
-
-    pub fn watch(&self, extension_id: &str, on: bool) -> Reply<Value> {
-        self.0.call(
-            "ac_extension_dnr_watch",
-            json!({ "id": extension_id, "on": on }),
         )
     }
 }

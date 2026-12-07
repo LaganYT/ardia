@@ -19,7 +19,12 @@ use crate::{OpenWindowTarget, UiHost, open_browser_window};
 
 const NOTES: &str = "notes";
 
-fn press(cx: &mut TestAppContext, window: AnyWindowHandle, role: Role, label: &str) -> bool {
+pub(super) fn press(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    role: Role,
+    label: &str,
+) -> bool {
     window
         .update(cx, |_, window, _| window.activate_a11y_for_tests())
         .expect("the window is open");
@@ -238,7 +243,6 @@ fn ntp_with(cx: &mut TestAppContext, extras: NtpExtras) -> Browser {
         host.stage(|staged| staged.ntp_extras = Some(extras))
     });
     browser.keys(cx, "cmd-t");
-    browser.keys(cx, "escape");
     frames(&browser, cx, 900);
     browser
 }

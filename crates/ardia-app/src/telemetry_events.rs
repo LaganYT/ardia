@@ -99,6 +99,7 @@ pub fn resource_usage() -> Option<Usage> {
     {
         let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
         if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) } == 0 {
+            #[allow(clippy::useless_conversion)]
             let ms = |t: libc::timeval| t.tv_sec * 1000 + i64::from(t.tv_usec) / 1000;
             return Some(Usage {
                 page_ins: usage.ru_majflt,
@@ -577,6 +578,20 @@ pub struct LaunchInput {
     pub session: ardia_telemetry::ClientSession,
     pub load_1m: Option<f64>,
     pub launched_hidden: bool,
+    pub update_prewarm: Option<PrewarmRecord>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PrewarmRecord {
+    pub status: i64,
+    pub at_ms: i64,
+    pub ms: i64,
+}
+
+impl PrewarmRecord {
+    pub fn label(self) -> &'static str {
+        if self.status == 0 { "done" } else { "failed" }
+    }
 }
 
 pub fn launch_mark_ms(t0: i64, at: Option<i64>) -> Option<i64> {
@@ -646,9 +661,21 @@ pub fn launch_properties(input: &LaunchInput) -> Map<String, Value> {
     );
     props.insert(
         "update_prewarm".into(),
-        json!(session.first_of_version.then_some("none")),
+        json!(
+            session
+                .first_of_version
+                .then(|| { input.update_prewarm.map_or("none", PrewarmRecord::label) })
+        ),
     );
-    props.insert("update_prewarm_ago".into(), Value::Null);
+    props.insert(
+        "update_prewarm_ago".into(),
+        json!(
+            input
+                .update_prewarm
+                .filter(|record| session.first_of_version && record.at_ms > 0 && record.at_ms <= t0)
+                .map(|record| ago(t0 - record.at_ms))
+        ),
+    );
     let since_quit = match (session.last_quit_at, session.last_launch_at) {
         (Some(quit), last) if last.is_none_or(|last| quit >= last) => ago(t0 - quit),
         (_, Some(_)) => "unclean",
@@ -755,6 +782,10 @@ fn send_launch(consent: Option<&Consent>) -> bool {
         session,
         load_1m: load_average(),
         launched_hidden: coordinator.as_ref().is_some_and(|c| c.config().background),
+        #[cfg(target_os = "macos")]
+        update_prewarm: crate::update_prewarm::last_run_for_current_build(),
+        #[cfg(not(target_os = "macos"))]
+        update_prewarm: None,
     };
     let mut props = launch_properties(&input);
     props.extend(crate::launch_journey::launch_mark_properties(
@@ -1169,15 +1200,11 @@ fn list_tasks(coordinator: &AppCoordinator, consent: Option<Consent>, warm_up: b
             .map(|reply| tasks_of(&reply))
             .unwrap_or_default();
         if warm_up {
-            let _ = std::thread::Builder::new()
-                .name("ardia-memory-sample".into())
-                .spawn(move || {
-                    std::thread::sleep(Duration::from_secs(2));
-                    if let Some(coordinator) = me.upgrade() {
-                        coordinator
-                            .post(move |coordinator| list_tasks(coordinator, consent, false));
-                    }
-                });
+            crate::counted::schedule_under("memory-sample", Duration::from_secs(2), move || {
+                if let Some(coordinator) = me.upgrade() {
+                    coordinator.post(move |coordinator| list_tasks(coordinator, consent, false));
+                }
+            });
             return;
         }
         send_memory(&tasks, tabs, consent.as_ref());
@@ -1590,6 +1617,7 @@ mod tests {
             session: session(),
             load_1m: Some(1.25),
             launched_hidden: true,
+            update_prewarm: None,
         });
         assert_eq!(props["main_ms"], 40);
         assert_eq!(props["engine_ms"], 400);
@@ -1624,7 +1652,58 @@ mod tests {
             session: session(),
             load_1m: None,
             launched_hidden: false,
+            update_prewarm: Some(PrewarmRecord {
+                status: 0,
+                at_ms: t0 - 30_000,
+                ms: 1_200,
+            }),
         });
+        assert_eq!(props["update_prewarm"], "done");
+        assert_eq!(props["update_prewarm_ago"], "<1m");
+        let future = launch_properties(&LaunchInput {
+            t0,
+            main: None,
+            engine: None,
+            first_window: None,
+            tabs: 1,
+            windows: 1,
+            history: 0,
+            oldest_visit: None,
+            boot_time: None,
+            session: session(),
+            load_1m: None,
+            launched_hidden: false,
+            update_prewarm: Some(PrewarmRecord {
+                status: 0,
+                at_ms: t0 + 1_000,
+                ms: 1_200,
+            }),
+        });
+        assert_eq!(future["update_prewarm_ago"], Value::Null);
+        let repeat = launch_properties(&LaunchInput {
+            t0,
+            main: None,
+            engine: None,
+            first_window: None,
+            tabs: 1,
+            windows: 1,
+            history: 0,
+            oldest_visit: None,
+            boot_time: None,
+            session: ClientSession {
+                first_of_version: false,
+                ..session()
+            },
+            load_1m: None,
+            launched_hidden: false,
+            update_prewarm: Some(PrewarmRecord {
+                status: 0,
+                at_ms: t0 - 30_000,
+                ms: 1_200,
+            }),
+        });
+        assert_eq!(repeat["update_prewarm"], Value::Null);
+        assert_eq!(repeat["update_prewarm_ago"], Value::Null);
         let journey = crate::launch_journey::LaunchJourney::default();
         props.extend(crate::launch_journey::launch_mark_properties(
             &journey,
@@ -1723,6 +1802,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn freeze_and_suggest_mappings_match_the_old_tables() {
         assert_eq!(tabs_floor(0), 0);
         assert_eq!(tabs_floor(24), 10);

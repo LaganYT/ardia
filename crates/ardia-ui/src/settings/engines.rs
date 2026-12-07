@@ -314,7 +314,7 @@ fn engine_popup(
                 gpui::deferred(
                     popover(
                         SharedString::from(format!("popup-menu:{id}")),
-                        false,
+                        p.glass,
                         width,
                         &p,
                     )
@@ -1125,6 +1125,6 @@ mod tests {
         );
         assert_eq!(passkey_button(access(PasskeyStatus::Authorized)), None);
         assert_eq!(passkey_button(PasskeyAccess::default()), None);
-        assert_eq!(protected_video_sites().len(), 31);
+        assert_eq!(protected_video_sites().len(), 32);
     }
 }

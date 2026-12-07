@@ -1,4 +1,5 @@
 use ardia_state::ProfileId;
+use ardia_state::extension_rules::{ExtensionInstallSource, is_extension_id, web_store_detail_url};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -101,10 +102,9 @@ pub enum SettingsCall {
         profile: ProfileId,
         origin: String,
     },
-    SetZoom {
+    ResetZoom {
         profile: ProfileId,
         host: String,
-        level: f64,
     },
     SetExtensionEnabled {
         profile: ProfileId,
@@ -139,7 +139,16 @@ pub enum SettingsCall {
         profile: ProfileId,
         filters: Vec<String>,
     },
+    ReadUserFilters(ProfileId),
+    SaveUserFilters {
+        profile: ProfileId,
+        expected: String,
+        text: String,
+    },
 }
+
+pub const USER_FILTERS_CHANGED: &str = "user filters changed since they were read";
+pub const USER_FILTERS_LIMIT: usize = 1 << 18;
 
 impl SettingsCall {
     pub fn profile(&self) -> Option<&ProfileId> {
@@ -149,7 +158,8 @@ impl SettingsCall {
             | SettingsCall::ExportPasswords(p)
             | SettingsCall::ExportBookmarks(p)
             | SettingsCall::AddExtensionFromLink(p)
-            | SettingsCall::ChooseUnpackedExtension(p) => p,
+            | SettingsCall::ChooseUnpackedExtension(p)
+            | SettingsCall::ReadUserFilters(p) => p,
             SettingsCall::RevealPassword { profile, .. }
             | SettingsCall::UpdatePassword { profile, .. }
             | SettingsCall::RemovePassword { profile, .. }
@@ -161,13 +171,14 @@ impl SettingsCall {
             | SettingsCall::SetSiteSetting { profile, .. }
             | SettingsCall::ResetSite { profile, .. }
             | SettingsCall::ClearSiteData { profile, .. }
-            | SettingsCall::SetZoom { profile, .. }
+            | SettingsCall::ResetZoom { profile, .. }
             | SettingsCall::SetExtensionEnabled { profile, .. }
             | SettingsCall::ConfigureExtension { profile, .. }
             | SettingsCall::ReloadExtension { profile, .. }
             | SettingsCall::UninstallExtension { profile, .. }
             | SettingsCall::InstallUnpackedExtension { profile, .. }
-            | SettingsCall::RestoreHiddenElements { profile, .. } => profile,
+            | SettingsCall::RestoreHiddenElements { profile, .. }
+            | SettingsCall::SaveUserFilters { profile, .. } => profile,
             SettingsCall::ResetAnonymousId
             | SettingsCall::StopWatch
             | SettingsCall::ViewMyData
@@ -207,13 +218,15 @@ impl SettingsCall {
                     SettingsQuery::SiteOrigins(p),
                 ]
             }
-            SettingsCall::SetZoom { .. } => vec![SettingsQuery::Zooms(p)],
+            SettingsCall::ResetZoom { .. } => vec![SettingsQuery::Zooms(p)],
             SettingsCall::SetExtensionEnabled { .. }
             | SettingsCall::ConfigureExtension { .. }
             | SettingsCall::ReloadExtension { .. }
             | SettingsCall::UninstallExtension { .. }
             | SettingsCall::InstallUnpackedExtension { .. } => vec![SettingsQuery::Extensions(p)],
-            SettingsCall::RestoreHiddenElements { .. } => vec![SettingsQuery::HiddenElements(p)],
+            SettingsCall::RestoreHiddenElements { .. } | SettingsCall::SaveUserFilters { .. } => {
+                vec![SettingsQuery::HiddenElements(p)]
+            }
             SettingsCall::RevealPassword { .. }
             | SettingsCall::ExportPasswords(_)
             | SettingsCall::CardNumber { .. }
@@ -221,6 +234,7 @@ impl SettingsCall {
             | SettingsCall::ExportBookmarks(_)
             | SettingsCall::AddExtensionFromLink(_)
             | SettingsCall::ChooseUnpackedExtension(_)
+            | SettingsCall::ReadUserFilters(_)
             | SettingsCall::ResetAnonymousId
             | SettingsCall::StopWatch
             | SettingsCall::ViewMyData
@@ -532,7 +546,7 @@ pub fn card_input(id: Option<&str>, name: &str, month: Option<u32>, year: Option
     input
 }
 
-pub const SITE_SETTINGS: [(&str, &str); 17] = [
+pub const SITE_SETTINGS: [(&str, &str); 18] = [
     ("popups", "Pop-ups and redirects"),
     ("camera", "Camera"),
     ("microphone", "Microphone"),
@@ -540,6 +554,7 @@ pub const SITE_SETTINGS: [(&str, &str); 17] = [
     ("notifications", "Notifications"),
     ("sound", "Sound"),
     ("autoplay", "Autoplay"),
+    ("autoPictureInPicture", "Automatic Picture in Picture"),
     ("javascript", "JavaScript"),
     ("images", "Images"),
     ("clipboard", "Clipboard"),
@@ -655,7 +670,7 @@ pub struct InstalledExtension {
     pub may_modify: bool,
     pub errors: Vec<String>,
     pub path: Option<String>,
-    pub from_web_store: bool,
+    pub source: ExtensionInstallSource,
     pub web_store_url: Option<String>,
 }
 
@@ -670,6 +685,13 @@ pub fn extensions_of(value: &Value) -> Vec<InstalledExtension> {
             if id.is_empty() {
                 return None;
             }
+            let source = ExtensionInstallSource::from_engine_row(row);
+            let web_store_url = (source == ExtensionInstallSource::WebStore)
+                .then(|| {
+                    optional(row, "webStoreUrl")
+                        .or_else(|| is_extension_id(&id).then(|| web_store_detail_url(&id)))
+                })
+                .flatten();
             Some(InstalledExtension {
                 name: optional(row, "name").unwrap_or_else(|| id.clone()),
                 id,
@@ -688,8 +710,8 @@ pub fn extensions_of(value: &Value) -> Vec<InstalledExtension> {
                 may_modify: flag(row, "mayModify"),
                 errors: strings(row, "errors"),
                 path: optional(row, "path"),
-                from_web_store: flag(row, "fromWebStore"),
-                web_store_url: optional(row, "webStoreUrl"),
+                source,
+                web_store_url,
             })
         })
         .collect()
@@ -714,10 +736,10 @@ impl InstalledExtension {
         format!(
             "  {}{}",
             self.version,
-            if self.from_web_store {
-                ""
-            } else {
+            if self.source == ExtensionInstallSource::Unpacked {
                 " · Developer"
+            } else {
+                ""
             }
         )
     }
@@ -735,10 +757,10 @@ impl InstalledExtension {
         format!(
             "Version {}{}",
             self.version,
-            if self.from_web_store {
-                " · Chrome Web Store"
-            } else {
-                " · Unpacked"
+            match self.source {
+                ExtensionInstallSource::WebStore => " · Chrome Web Store",
+                ExtensionInstallSource::Unpacked => " · Unpacked",
+                ExtensionInstallSource::Other => "",
             }
         )
     }
@@ -1091,11 +1113,16 @@ mod tests {
         let shown = site_settings_of(&json!({
             "camera": {"value": "allow", "isDefault": false},
             "popups": {"value": "block", "isDefault": true},
-            "sensors": {"value": "allow", "isDefault": true}
+            "sensors": {"value": "allow", "isDefault": true},
+            "autoPictureInPicture": {"value": "block", "isDefault": false}
         }));
         assert_eq!(
             shown.iter().map(|s| s.label).collect::<Vec<_>>(),
-            vec!["Pop-ups and redirects", "Camera"]
+            vec![
+                "Pop-ups and redirects",
+                "Camera",
+                "Automatic Picture in Picture"
+            ]
         );
         assert_eq!(site_label("https://a.com"), "a.com");
         assert_eq!(effective_site_value("autoplay", "allow", true), "block");
@@ -1127,7 +1154,7 @@ mod tests {
         let list = extensions_of(&json!({"extensions": [{
             "id": "abc", "name": "uBlock", "version": "1.2", "enabled": false,
             "errors": ["Broken manifest"], "description": "Blocks", "siteAccess": "ON_CLICK",
-            "fromWebStore": false
+            "location": "UNPACKED"
         }, {"name": "no id"}]}));
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].list_description(), "Broken manifest");
@@ -1139,6 +1166,28 @@ mod tests {
             site_pattern_label("https://a.com:8080/*"),
             "https://a.com:8080"
         );
+    }
+
+    #[test]
+    fn packaged_extensions_are_not_shown_as_unpacked() {
+        let id = "abcdefghijklmnopabcdefghijklmnop";
+        let list = extensions_of(&json!({"extensions": [
+            {"id": id, "location": "FROM_STORE", "version": "2"},
+            {"id": "internal", "location": "INTERNAL", "version": "2", "path": "/some/folder"},
+            {"id": "unknown", "location": "UNKNOWN", "version": "2"},
+            {"id": "explicit", "fromWebStore": true, "webStoreUrl": "https://chromewebstore.google.com/detail/abcdefghijklmnopabcdefghijklmnop"},
+            {"id": "folder", "path": "/some/folder", "version": "2"}
+        ]}));
+        assert_eq!(list[0].list_subtitle(), "  2");
+        assert_eq!(list[0].version_line(), "Version 2 · Chrome Web Store");
+        assert_eq!(list[0].web_store_url, Some(web_store_detail_url(id)));
+        for item in &list[1..3] {
+            assert_eq!(item.list_subtitle(), "  2");
+            assert_eq!(item.version_line(), "Version 2");
+            assert!(item.web_store_url.is_none());
+        }
+        assert_eq!(list[3].web_store_url, list[0].web_store_url);
+        assert_eq!(list[4].version_line(), "Version 2 · Unpacked");
     }
 
     #[test]
@@ -1173,6 +1222,29 @@ mod tests {
         assert_eq!(exported_lines(1234), "Saved 1,234 lines to Downloads");
         assert_eq!(exported_lines(1), "Saved 1 line to Downloads");
         assert!(id_detail("0123456789abcdef").starts_with("ID 01234567…,"));
+    }
+
+    #[test]
+    fn whats_sent_lists_mouse_gesture_runs_by_action_and_never_the_page() {
+        let line = whats_sent_groups()
+            .into_iter()
+            .flat_map(|(_, items)| items.iter())
+            .find(|item| item.contains("mouse gesture ran"))
+            .expect("the mouse gesture line");
+        for action in [
+            "Back",
+            "Forward",
+            "Reload",
+            "Close Tab",
+            "Reopen Closed Tab",
+            "New Tab",
+            "Previous Tab",
+            "Next Tab",
+        ] {
+            assert!(line.contains(action), "{action}");
+        }
+        assert!(line.contains("once an hour"));
+        assert!(line.contains("Never which page"));
     }
 
     #[test]

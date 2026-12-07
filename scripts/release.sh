@@ -53,7 +53,38 @@ if [ "$phase" = check ]; then
 fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/ac-release-work.XXXXXX")"
-trap 'rm -rf "$work"' EXIT
+bg_pids=()
+start_bg() {
+  local log="$1"
+  shift
+  python3 -I -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "$@" >"$log" 2>&1 &
+  bg_pid=$!
+  bg_pids+=("$bg_pid")
+}
+stop_bg_group() {
+  local pgid="$1"
+  kill -TERM -- -"$pgid" 2>/dev/null || kill -TERM "$pgid" 2>/dev/null || true
+  for _ in $(seq 1 50); do
+    pgrep -g "$pgid" >/dev/null 2>&1 || break
+    sleep 0.1
+  done
+  if pgrep -g "$pgid" >/dev/null 2>&1; then
+    kill -KILL -- -"$pgid" 2>/dev/null || kill -KILL "$pgid" 2>/dev/null || true
+    for _ in $(seq 1 20); do
+      pgrep -g "$pgid" >/dev/null 2>&1 || break
+      sleep 0.1
+    done
+  fi
+  wait "$pgid" 2>/dev/null || true
+}
+cleanup_release() {
+  local pid
+  for pid in "${bg_pids[@]+"${bg_pids[@]}"}"; do
+    stop_bg_group "$pid"
+  done
+  rm -rf "$work"
+}
+trap cleanup_release EXIT
 base_feed="$work/appcast.xml"
 preflight_mode=release
 [ "$rc" = 1 ] && preflight_mode="${RELEASE_PREFLIGHT_MODE:-candidate}"
@@ -131,7 +162,7 @@ fi
 provisioning_profile="${RELEASE_PROVISIONING_PROFILE:-}"
 
 notes_body="$work/notes-body.md"
-notes="$root/docs/release-notes/$version.md"
+notes="$root/apps/site/src/content/release-notes/$version.md"
 notes_video=""
 if [ -f "$notes" ]; then
   note() { node "$root/scripts/lib/release-note.mjs" "$notes" "$1"; }
@@ -142,7 +173,7 @@ elif [ "$rc" = 1 ]; then
   headline="Release candidate $version"
   echo "A release candidate of Ardia $version. Not published." > "$notes_body"
 else
-  die "no release notes: write docs/release-notes/$version.md first"
+  die "no release notes: write apps/site/src/content/release-notes/$version.md first"
 fi
 
 dirty="$(git -C "$root" status --porcelain -- version.env apps/browser packages engine scripts/dmg | grep -v ' apps/browser/build' || true)"
@@ -194,7 +225,7 @@ if [ "$phase" != build ]; then
   echo "engine: the framework's binary is $engine_tag's"
 
   identity_name="Developer ID Application"
-  identity="$(security find-identity -v -p codesigning | awk -v n="$identity_name" 'index($0, n) { print $2; exit }')"
+  identity="$(security find-identity -v -p codesigning | awk -v n="$identity_name" 'index($0, n) && !found { print $2; found = 1 }')"
   [ -n "$identity" ] || die "no $identity_name identity"
   load_notary_auth
   notarize=0
@@ -204,7 +235,7 @@ if [ "$phase" != build ]; then
     echo "warning: no notarytool credentials; the build won't be notarized" >&2
   else
     echo "error: notarytool credentials are missing or invalid (scripts/.notary.env or the '${NOTARY_PROFILE:-ardia}' profile):" >&2
-    xcrun notarytool history "${notary_auth[@]}" 2>&1 | head -2 >&2
+    xcrun notarytool history "${notary_auth[@]}" 2>&1 | awk 'NR <= 2' >&2
     exit 1
   fi
 fi
@@ -237,28 +268,50 @@ fi
 
 "$stages/export-sign.sh" "$dist" "$archive" "$identity" ${provisioning_profile:+"$provisioning_profile"}
 "$stages/verify.sh" "$app" "$archive" "$version" "$release_build"
+symbols_log="$work/symbols.log"
 echo "==> Pack app symbols"
-"$root/scripts/lib/pack-symbols.sh" --app "$app" "$archive/dSYMs" "$dist/$(app_symbols_name "$version")" "$dist/$(app_uuids_name "$version")"
+start_bg "$symbols_log" "$root/scripts/lib/pack-symbols.sh" --app "$app" "$archive/dSYMs" "$dist/$(app_symbols_name "$version")" "$dist/$(app_uuids_name "$version")"
+symbols_pid="$bg_pid"
 [ "$phase" = sign ] || "$stages/launch-check.sh" "$app"
 if [ "$notarize" = 1 ]; then
   echo "==> Notarize app"
   "$stages/notarize.sh" "$app" "$dist"
 fi
-"$stages/package.sh" "$dist" "$version" "$identity"
-[ "$notarize" = 1 ] && "$stages/notarize.sh" "$dist/Ardia-$version.dmg" "$dist"
+symbols_rc=0
+wait "$symbols_pid" || symbols_rc=$?
+bg_pids=()
+cat "$symbols_log"
+[ "$symbols_rc" = 0 ] || die "packing app symbols failed (above)"
+
+"$stages/package.sh" "$dist" "$version" "$identity" --zip-only
 
 echo "==> Release notes"
 notes_args=()
 [ "$notarize" = 1 ] && notes_args+=(--notarized)
 [ -n "$notes_video" ] && notes_args+=(--video "$notes_video")
 [ -n "$engine_source" ] && notes_args+=(--engine-source "$engine_source")
-gpui_commit="$(sed -n 's/^gpui port \([0-9a-f]\{40\}\)$/\1/p' "$dist/provenance.txt" | head -1)"
+gpui_commit="$(sed -n 's/^gpui port \([0-9a-f]\{40\}\)$/\1/p' "$dist/provenance.txt" | awk 'NR == 1')"
 [ -n "$gpui_commit" ] || [ "$rc" = 1 ] || die "the GPUI build's provenance.txt names no committed port (a build of uncommitted changes isn't released)"
 [ -z "$gpui_commit" ] || notes_args+=(--app-source "$gpui_commit")
 "$stages/notes.sh" "$version" "$notes_body" "$min_macos" ${notes_args[@]+"${notes_args[@]}"} > "$dist/release-notes.md"
 
 [ -n "$sparkle" ] || sparkle="$("$stages/sparkle.sh")/bin" || die "couldn't get Sparkle's tools (above)"
-SPARKLE_BIN="$sparkle" SPARKLE_KEY_FILE="$sparkle_key_file" "$stages/appcast.sh" "$dist" "$version" "$headline" "$notes_body" "$base_feed" ${phased:+"$phased"}
+dmg_log="$work/dmg.log"
+start_bg "$dmg_log" bash -euo pipefail -c '
+  "$1/package.sh" "$2" "$3" "$4" --dmg-only
+  if [ "$5" = 1 ]; then
+    "$1/notarize.sh" "$2/Ardia-$3.dmg" "$2"
+  fi
+' _ "$stages" "$dist" "$version" "$identity" "$notarize"
+dmg_pid="$bg_pid"
+
+SPARKLE_BIN="$sparkle" SPARKLE_KEY_FILE="$sparkle_key_file" "$stages/appcast.sh" "$dist" "$version" "$headline" "$notes_body" "$base_feed" ${phased:+"$phased"} \
+  || die "building appcast and Sparkle deltas failed (above)"
+dmg_rc=0
+wait "$dmg_pid" || dmg_rc=$?
+bg_pids=()
+cat "$dmg_log"
+[ "$dmg_rc" = 0 ] || die "building or notarizing Ardia-$version.dmg failed (above)"
 
 echo
 [ "$notarize" = 1 ] && echo "Notarized and stapled." || echo "NOT notarized."

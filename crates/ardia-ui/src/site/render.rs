@@ -99,6 +99,33 @@ pub fn page_layer(
     )
 }
 
+pub fn viewport_prompt_layer(
+    c: &Chrome,
+    ui: &SiteUi,
+    viewport: Rect,
+    tab: &Tab,
+    new_tab_shown: bool,
+) -> Option<AnyElement> {
+    let place = PromptPlace {
+        page: viewport,
+        anchor: PageAnchor {
+            url_left: None,
+            sidebar_right: false,
+        },
+        new_tab_shown,
+    };
+    let data = site_page_of(c, tab);
+    let prompts = page_prompts(c, ui, &place, tab, &data)?;
+    Some(
+        div()
+            .absolute()
+            .size_full()
+            .debug_selector(|| "viewport-site-prompts".to_owned())
+            .child(prompts)
+            .into_any_element(),
+    )
+}
+
 pub fn popover_layer(
     c: &Chrome,
     ui: &SiteUi,
@@ -137,7 +164,15 @@ pub fn popover_layer(
             let data = c.host.site_panel(&tab.id);
             site_controls_panel(c, ui, tab, &data, at(SITE_PANEL_WIDTH))
         }
-        Popover::Zoom => zoom_panel(c, ui, tab, at(ZOOM_WIDTH)),
+        Popover::Zoom => {
+            let tab = ui
+                .zoom_target
+                .as_ref()
+                .filter(|id| c.state.tab_is_active_or_peek(c.window.id.as_str(), id))
+                .and_then(|id| c.state.tab(id.as_str()))
+                .map_or(tab, |tab| tab.as_ref());
+            zoom_panel(c, ui, tab, at(ZOOM_WIDTH))
+        }
         Popover::BlockedPopups => {
             let data = site_page_of(c, tab);
             blocked_popups_prompt(c, &place, &tab.id, &data.popups)?

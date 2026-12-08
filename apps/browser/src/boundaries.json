@@ -3320,7 +3320,8 @@
       "checks": [
         "crates/ardia-app/src/zap.rs#parse_zap_pick",
         "crates/ardia-app/src/zap.rs#a_pick_is_kept_only_while_the_tab_is_picking_and_handed_over_once"
-      ]
+      ],
+      "detected": false
     },
     {
       "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/boosts.rs#BoostsAdapter",

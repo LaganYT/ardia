@@ -170,6 +170,7 @@ source_set("core") {
     "public/ArdiaCore.h",
     "renderer/ac_boost_page.cc",
     "renderer/ac_boost_page.h",
+    "renderer/ac_picture_in_picture_script.h",
     "renderer/ac_content_renderer_client.cc",
     "renderer/ac_content_renderer_client.h",
   ]

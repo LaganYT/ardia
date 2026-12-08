@@ -8,7 +8,6 @@ pub mod keyword_phrases;
 pub(crate) mod memo;
 pub mod mini_window;
 pub mod panes;
-pub mod plugin_values;
 pub mod profiles;
 pub mod rows;
 pub mod section_telemetry;
@@ -353,6 +352,9 @@ impl SettingsWindowView {
             cx.observe_window_activation(window, |this, window, cx| {
                 this.report_pane(window.is_window_active());
                 this.window_active = crate::window::looks_active(window);
+                if window.is_window_active() && this.pane == Pane::Automations {
+                    crate::settings::automations::live_folders::check_github_session(this);
+                }
                 if !window.is_window_active() {
                     this.away = true;
                 }
@@ -553,6 +555,9 @@ impl SettingsWindowView {
         if let Some(row) = destination.reveal {
             self.reveal(row, cx);
         }
+        if destination.pane == Pane::Automations && (place_changed || profile_changed) {
+            crate::settings::automations::live_folders::check_github_session(self);
+        }
         self.sync_theme_key_look(cx);
         cx.notify();
     }
@@ -667,6 +672,9 @@ impl SettingsWindowView {
             self.scroll.set_offset(gpui::point(px(0.), px(0.)));
         }
         self.pane = pane;
+        if pane == Pane::Automations {
+            crate::settings::automations::live_folders::check_github_session(self);
+        }
         self.sync_theme_key_look(cx);
         cx.notify();
     }
@@ -699,6 +707,9 @@ impl SettingsWindowView {
             self.pane = pane;
             if let Some(profile) = profile.filter(|id| self.state.profile(id.as_str()).is_some()) {
                 self.profile = Some(profile);
+            }
+            if pane == Pane::Automations {
+                crate::settings::automations::live_folders::check_github_session(self);
             }
             subpages::prepare_detail(self, detail.as_ref(), window, cx);
             self.sub.detail = detail;
@@ -877,7 +888,7 @@ impl SettingsWindowView {
         self.site_input
             .update(cx, |input, cx| input.set_style(style, cx));
         self.automations.set_style(style, cx);
-        self.extras.set_style(style, field_style, cx);
+        self.extras.set_style(style, cx);
         self.sub.set_style(field_style, cx);
         self.sync.set_style(field_style, cx);
     }
@@ -2638,10 +2649,8 @@ impl SettingsWindowView {
             });
         }
         let p = self.look.p;
-        let plugin_consent = crate::plugins::consent::settings_consent(&self.host, p, window, cx);
         self.sync_profile_name(cx);
         self.sync_new_tab_url(cx);
-        plugin_values::sync(self, window, cx);
         self.sub.memo.frame = Default::default();
         self.note_blocker_outage();
         self.menu_viewport = window.viewport_size();
@@ -2693,7 +2702,6 @@ impl SettingsWindowView {
                         crate::sidebar::header::titlebar_press(event, window)
                     }),
             )
-            .children(plugin_consent)
             .child(self.nav())
             .child(
                 div()

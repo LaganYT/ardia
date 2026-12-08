@@ -3298,6 +3298,25 @@
         "crates/ardia-app/src/plugins/v3/suspension.rs#pub fn suspend("
       ],
       "detected": false
+    },
+    {
+      "id": "chromium-page-message:zapPicked",
+      "source": "page",
+      "guard": "Main frame only. On the Mac the app keeps a pick only for a tab whose picker the Boost editor started, refuses a selector with a control character, a line or paragraph separator or anything safe_selector refuses, a match count that isn't a whole number up to 100 and more than 15 levels, and hands each pick over once",
+      "checks": [
+        "crates/ardia-app/src/zap.rs#parse_zap_pick",
+        "crates/ardia-app/src/zap.rs#a_pick_is_kept_only_while_the_tab_is_picking_and_handed_over_once"
+      ]
+    },
+    {
+      "id": "rust-sync-adapter:ardia-app/src/sync_engine/adapters/boosts.rs#BoostsAdapter",
+      "source": "sync",
+      "guard": "Boost records decoded with valid_boost before use: every field's type, a boostable domain, a size from the allowed list and CSS and JS of at most 1 MiB, or the record is left alone; a tombstone removes only the Boost it names",
+      "checks": [
+        "crates/ardia-app/src/sync_engine/adapters/boosts.rs#impl Adapter for BoostsAdapter",
+        "crates/ardia-app/src/sync_engine/adapters/boosts.rs#a_hostile_record_from_another_device_never_lands",
+        "crates/ardia-state/src/boosts/valid.rs#pub fn valid_boost"
+      ]
     }
   ]
 }

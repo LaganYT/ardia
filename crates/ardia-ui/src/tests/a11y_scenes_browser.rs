@@ -9,8 +9,9 @@ use gpui::accesskit::{Action as A11yAction, Role};
 use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext, point, px};
 use serde_json::json;
 
-use super::a11y_scenes::{Node, frames, titled, tree};
+use super::a11y_scenes::{Node, frames, send, titled, tree};
 use super::support::Browser;
+use crate::msg::Msg;
 use crate::plugins::model::{
     HostAction, PageBarButton, PageBarMatch, PanelContent, PluginHost, PluginNode, SidePanelCard,
     SidePanelState, SurfaceMount,
@@ -371,5 +372,14 @@ pub fn profile_dots(cx: &mut TestAppContext) -> Vec<Node> {
     );
     browser.redraw(cx);
     frames(&browser, cx, 200);
+    tree(cx, browser.handle.into())
+}
+
+pub fn boost_editor(cx: &mut TestAppContext) -> Vec<Node> {
+    let browser = Browser::open(cx);
+    browser.new_tab(cx, "https://news.example/story");
+    send(&browser, cx, Msg::command("boostThisSite"));
+    browser.click(cx, "boost-new");
+    browser.redraw(cx);
     tree(cx, browser.handle.into())
 }

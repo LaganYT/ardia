@@ -242,6 +242,7 @@ pub struct SettingsWindowView {
     pub(crate) rename_input: Entity<TextInput>,
     pub(crate) rename_sheet: Option<ardia_state::ProfileId>,
     pub(crate) people: Entity<crate::profiles::layer::PeopleLayer>,
+    pub(crate) boosts: Entity<crate::boosts::layer::BoostsLayer>,
     pub(crate) new_tab_url: Entity<TextInput>,
     pub(crate) new_tab_typed: String,
     new_tab_saved: Option<String>,
@@ -311,6 +312,12 @@ impl SettingsWindowView {
         let extras = extras::Extras::new(style, window, cx);
         let people = cx.new(|_| {
             crate::profiles::layer::PeopleLayer::new(
+                Arc::clone(&host),
+                ardia_state::WindowId::new(SETTINGS_PEOPLE_WINDOW),
+            )
+        });
+        let boosts = cx.new(|_| {
+            crate::boosts::layer::BoostsLayer::new(
                 Arc::clone(&host),
                 ardia_state::WindowId::new(SETTINGS_PEOPLE_WINDOW),
             )
@@ -430,6 +437,7 @@ impl SettingsWindowView {
             rename_input,
             rename_sheet: None,
             people,
+            boosts,
             new_tab_url,
             new_tab_typed: String::new(),
             new_tab_saved: None,
@@ -1765,6 +1773,9 @@ impl SettingsWindowView {
             other if other.starts_with(sync_sheets::PREFIX) => {
                 sync_sheets::run(self, other, window, cx)
             }
+            other if other.starts_with(crate::boosts::settings::PREFIX) => {
+                crate::boosts::settings::run(self, other, window, cx)
+            }
             "settings:interfaceSizeMenu" => {
                 self.scale_menu = !self.scale_menu;
                 self.menu = None;
@@ -2744,6 +2755,7 @@ impl SettingsWindowView {
             .children(subpages::sheet(self, cx))
             .children(sync_sheets::sheet(self, cx))
             .child(self.people.clone())
+            .child(self.boosts.clone())
     }
 }
 

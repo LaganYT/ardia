@@ -403,6 +403,7 @@ pub struct Bridge {
     pub capture: crate::capture::Captures,
     pub webkit: crate::webkit::tabs::WebKitBook,
     pub lifecycle: crate::tab_lifecycle::LifecycleBook,
+    pub(crate) boost_pushes: crate::boosts::BoostPushes,
     pub typed_redirects: crate::typed_redirects::TypedRedirectWatch,
 }
 
@@ -2902,7 +2903,7 @@ impl AppCoordinator {
         self.bridge.lock().devtools_open.contains(tab)
     }
 
-    fn with_engine_tab(
+    pub(crate) fn with_engine_tab(
         &self,
         tab: &TabId,
         what: &str,
@@ -5697,6 +5698,30 @@ impl UiHost for AppCoordinator {
 
     fn toggle_reader(&self, tab_id: TabId) {
         self.toggle_reader_in(&tab_id);
+    }
+
+    fn preview_boost(&self, tab_id: TabId, boost: ardia_state::boosts::Boost) -> bool {
+        self.preview_boost_on(&tab_id, &boost)
+    }
+
+    fn clear_boost_preview(&self, tab_id: TabId) {
+        self.clear_boost_preview_on(&tab_id);
+    }
+
+    fn boost_zap_start(&self, tab_id: TabId) {
+        self.start_zap_on(&tab_id);
+    }
+
+    fn boost_zap_stop(&self, tab_id: TabId) {
+        self.stop_zap_on(&tab_id);
+    }
+
+    fn boost_zap_related(&self, tab_id: TabId, level: u32) {
+        self.zap_related_on(&tab_id, level);
+    }
+
+    fn take_zap_pick(&self, tab_id: &TabId) -> Option<ardia_ui::site::model::ZapPick> {
+        self.take_zap_pick_of(tab_id)
     }
 
     fn note_system_dark(&self, dark: bool) {

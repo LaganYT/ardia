@@ -490,6 +490,22 @@ pub const PHRASES: &[(&str, &[&str])] = &[
         &["install extension", "chrome web store"],
     ),
     (
+        "profiles.boosts",
+        &[
+            "boost",
+            "restyle",
+            "theme site",
+            "zap",
+            "custom css",
+            "userscript",
+            "google fonts",
+        ],
+    ),
+    (
+        "profiles.importBoost",
+        &["share code", "paste", "install boost", "import boost"],
+    ),
+    (
         "profiles.exportBookmarks",
         &[
             "backup",

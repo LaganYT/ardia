@@ -2491,6 +2491,10 @@ NSDictionary<NSString *, ProfileOp> *ProfileOps() {
         [profile unloadComponentExtension:Str(a, @"extensionId")];
         return nil;
       },
+      @"setBoosts" : ^id(ArdiaCoreEngine *, ArdiaCoreProfile *profile, NSDictionary *a) {
+        profile.boosts = Str(a, @"json");
+        return nil;
+      },
       @"warmSpareRenderer" : ^id(ArdiaCoreEngine *, ArdiaCoreProfile *profile, NSDictionary *) {
         [profile warmSpareRenderer];
         return nil;
@@ -2838,6 +2842,11 @@ NSDictionary<NSString *, TabOp> *TabOps() {
         [tab setTemporarySource:Absent(a, @"source") ? nil : NeedTab(a, @"source")];
         return nil;
       },
+      @"clearBoostPreview" : ^id(ArdiaCoreTab *tab, NSDictionary *) {
+        [tab clearBoostPreview];
+        return nil;
+      },
+      @"previewBoost" : ^id(ArdiaCoreTab *tab, NSDictionary *a) { return @([tab previewBoost:Str(a, @"json")]); },
       @"discard" : ^id(ArdiaCoreTab *tab, NSDictionary *) { return @([tab discard]); },
       @"unloadKeepingHistory" : ^id(ArdiaCoreTab *tab, NSDictionary *) { return @([tab unloadKeepingHistory]); },
       @"showCastDialog" : ^id(ArdiaCoreTab *tab, NSDictionary *) { return @([tab showCastDialog]); },

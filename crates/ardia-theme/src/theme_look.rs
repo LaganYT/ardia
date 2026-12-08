@@ -371,19 +371,37 @@ pub fn parse_look(
 
 static ACTIVE: RwLock<Option<ThemeLook>> = RwLock::new(None);
 
-thread_local! {
-    static THREAD_LOOK: std::cell::RefCell<Option<Option<ThemeLook>>> =
-        const { std::cell::RefCell::new(None) };
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum ThreadLook {
+    #[default]
+    Inherit,
+    Clear,
+    Override(Box<ThemeLook>),
 }
 
-pub fn set_thread_look(look: Option<Option<ThemeLook>>) {
+impl ThreadLook {
+    pub fn from_override(look: Option<ThemeLook>) -> Self {
+        match look {
+            Some(look) => Self::Override(Box::new(look)),
+            None => Self::Clear,
+        }
+    }
+}
+
+thread_local! {
+    static THREAD_LOOK: std::cell::RefCell<ThreadLook> =
+        const { std::cell::RefCell::new(ThreadLook::Inherit) };
+}
+
+pub fn set_thread_look(look: ThreadLook) {
     THREAD_LOOK.with(|cell| *cell.borrow_mut() = look);
 }
 
 fn with_look<R>(read: impl FnOnce(Option<&ThemeLook>) -> R) -> R {
-    THREAD_LOOK.with(|cell| match cell.borrow().as_ref() {
-        Some(look) => read(look.as_ref()),
-        None => read(ACTIVE.read().unwrap_or_else(|p| p.into_inner()).as_ref()),
+    THREAD_LOOK.with(|cell| match &*cell.borrow() {
+        ThreadLook::Override(look) => read(Some(look)),
+        ThreadLook::Clear => read(None),
+        ThreadLook::Inherit => read(ACTIVE.read().unwrap_or_else(|p| p.into_inner()).as_ref()),
     })
 }
 static RADII_SET: [AtomicU32; 7] = [const { AtomicU32::new(UNTHEMED) }; 7];
@@ -423,9 +441,16 @@ fn publish_radii(look: Option<&ThemeLook>) {
 }
 
 pub fn themed_radius(name: &str) -> Option<f32> {
+    if let Some(radius) = crate::plugin_overlay::radius(name) {
+        return Some(radius);
+    }
     let index = RADII.iter().position(|(n, _, _)| *n == name)?;
     let bits = RADII_SET[index].load(Ordering::Relaxed);
     (bits != UNTHEMED).then(|| f32::from_bits(bits))
+}
+
+pub fn radius_limits() -> impl Iterator<Item = (&'static str, f32)> {
+    RADII.iter().map(|(name, _, max)| (*name, *max))
 }
 
 pub fn set_active_look(look: Option<ThemeLook>) -> bool {
@@ -521,8 +546,26 @@ mod tests {
         assert_eq!(parsed(json!({"type": {}})).0, None);
     }
 
+    struct ActiveLookGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl Drop for ActiveLookGuard {
+        fn drop(&mut self) {
+            set_active_look(None);
+        }
+    }
+
+    fn isolated_active_look() -> ActiveLookGuard {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let lock = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        set_active_look(None);
+        ActiveLookGuard { _lock: lock }
+    }
+
     #[test]
     fn radii_keep_their_defaults_until_a_theme_sets_them() {
+        let _guard = isolated_active_look();
         use crate::tokens::radius;
         assert_eq!(
             [
@@ -546,6 +589,7 @@ mod tests {
 
     #[test]
     fn the_default_type_scale_is_the_old_apps_and_a_theme_scales_it() {
+        let _guard = isolated_active_look();
         let old = [9.0, 10.0, 11.0, 12.0, 13.0, 15.0, 17.0];
         let old_lines = [11.0, 13.0, 14.0, 15.0, 16.0, 20.0, 22.0];
         for (index, (_, size)) in TYPE_SIZES.iter().enumerate() {

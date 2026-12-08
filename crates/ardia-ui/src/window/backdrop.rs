@@ -1,8 +1,13 @@
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{BackdropGradient, BackdropGradients, BackdropLayerSpec, Pixels, Point, Rgba, Window};
+use gpui::{
+    BackdropGradient, BackdropGradients, BackdropLayerSpec, IntoElement, Pixels, Point,
+    RenderImage, Rgba, Window,
+};
 
 use crate::primitives::theme_bridge::blend_backdrops;
+use crate::window::backdrop_fallback::{FallbackBackdrop, GrainKey, GrainPaint};
 use crate::window::motion::Curve;
 
 pub const CROSS_FADE: Duration = Duration::from_millis(ardia_theme::motion::PROFILE_SETTLE_MS);
@@ -18,6 +23,14 @@ pub struct BackdropDriver {
     gradients_shown: Option<BackdropGradients>,
     gradient_fade: Option<(BackdropGradients, Instant)>,
     gradient_override: Option<BackdropGradients>,
+    raster: Option<(FallbackRaster, Arc<RenderImage>)>,
+    grain: Option<(GrainKey, Arc<RenderImage>)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FallbackRaster {
+    backdrop: FallbackBackdrop,
+    size: [u32; 2],
 }
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
@@ -53,6 +66,28 @@ fn faded(gradient: &BackdropGradient, alpha: f32) -> BackdropGradient {
     )
 }
 
+pub(crate) fn sample_gradient(gradient: &BackdropGradient, position: f32) -> Rgba {
+    let stops = gradient.locations();
+    let colors = gradient.colors();
+    let upper = stops.partition_point(|&stop| stop < position);
+    match upper {
+        0 => colors.first().copied().unwrap_or_default(),
+        i if i == stops.len() => colors[i - 1],
+        i => {
+            let start = stops[i - 1];
+            let fraction = (position - start) / (stops[i] - start);
+            lerp_rgba(colors[i - 1], colors[i], fraction)
+        }
+    }
+}
+
+fn is_uniform(gradient: &BackdropGradient) -> bool {
+    gradient
+        .colors()
+        .windows(2)
+        .all(|colors| colors[0] == colors[1])
+}
+
 pub fn blend_gradient(
     from: Option<&BackdropGradient>,
     to: Option<&BackdropGradient>,
@@ -62,26 +97,46 @@ pub fn blend_gradient(
         (None, None) => None,
         (Some(from), None) => Some(faded(from, 1.0 - t)),
         (None, Some(to)) => Some(faded(to, t)),
-        (Some(from), Some(to)) if from.len() == to.len() => Some(BackdropGradient::new(
-            from.colors()
-                .iter()
-                .zip(to.colors())
-                .zip(from.locations().iter().zip(to.locations()))
-                .map(|((a, b), (la, lb))| (lerp_rgba(*a, *b, t), lerp(*la, *lb, t))),
-            [
-                lerp(from.start_point()[0], to.start_point()[0], t),
-                lerp(from.start_point()[1], to.start_point()[1], t),
-            ],
-            [
-                lerp(from.end_point()[0], to.end_point()[0], t),
-                lerp(from.end_point()[1], to.end_point()[1], t),
-            ],
-        )),
-        (Some(from), Some(to)) => Some(if t < 0.5 {
-            faded(from, 1.0 - 2.0 * t)
-        } else {
-            faded(to, 2.0 * t - 1.0)
-        }),
+        (Some(from), Some(to)) => {
+            let different_stop_counts = from.len() != to.len();
+            let (start, end) = if different_stop_counts && is_uniform(from) {
+                (to.start_point(), to.end_point())
+            } else if different_stop_counts && is_uniform(to) {
+                (from.start_point(), from.end_point())
+            } else {
+                (
+                    std::array::from_fn(|i| lerp(from.start_point()[i], to.start_point()[i], t)),
+                    std::array::from_fn(|i| lerp(from.end_point()[i], to.end_point()[i], t)),
+                )
+            };
+            if from.len() == to.len() {
+                Some(BackdropGradient::new(
+                    from.colors()
+                        .iter()
+                        .zip(to.colors())
+                        .zip(from.locations().iter().zip(to.locations()))
+                        .map(|((a, b), (la, lb))| (lerp_rgba(*a, *b, t), lerp(*la, *lb, t))),
+                    start,
+                    end,
+                ))
+            } else {
+                let stops = if from.len() > to.len() { from } else { to }.locations();
+                Some(BackdropGradient::new(
+                    stops.iter().copied().map(|position| {
+                        (
+                            lerp_rgba(
+                                sample_gradient(from, position),
+                                sample_gradient(to, position),
+                                t,
+                            ),
+                            position,
+                        )
+                    }),
+                    start,
+                    end,
+                ))
+            }
+        }
     }
 }
 
@@ -230,6 +285,100 @@ impl BackdropDriver {
     pub fn lights(&self) -> Option<Point<Pixels>> {
         self.lights
     }
+
+    pub fn fallback_backdrop(&self, window: &Window) -> Option<FallbackBackdrop> {
+        if window.composites_visual_effects() {
+            return None;
+        }
+        Some(FallbackBackdrop {
+            spec: self.shown.or(self.target)?,
+            gradients: self.gradients_shown.unwrap_or(self.gradients),
+            active: crate::window::looks_active(window),
+        })
+    }
+
+    pub fn fallback_image(&self) -> Option<&Arc<RenderImage>> {
+        self.raster.as_ref().map(|(_, image)| image)
+    }
+
+    pub fn fallback_grain(&self) -> Option<(GrainKey, &Arc<RenderImage>)> {
+        self.grain.as_ref().map(|(key, image)| (*key, image))
+    }
+
+    pub fn fallback(&mut self, window: &mut Window) -> Option<impl IntoElement + use<>> {
+        let Some(backdrop) = self.fallback_backdrop(window) else {
+            self.retire_raster(None, window);
+            self.retire_grain(None, window);
+            return None;
+        };
+        let viewport = window.viewport_size();
+        let size = [f32::from(viewport.width), f32::from(viewport.height)]
+            .map(|side| side.round().max(1.0));
+        let key = FallbackRaster {
+            backdrop,
+            size: size.map(|side| side as u32),
+        };
+        let image = match &self.raster {
+            Some((shown, image)) if *shown == key => Arc::clone(image),
+            _ => {
+                let image = backdrop.image(size);
+                self.retire_raster(Some((key, Arc::clone(&image))), window);
+                image
+            }
+        };
+        let grain = self.grain_paint(&backdrop, window);
+        Some(crate::window::backdrop_fallback::element(image, grain))
+    }
+
+    fn grain_paint(
+        &mut self,
+        backdrop: &FallbackBackdrop,
+        window: &mut Window,
+    ) -> Option<GrainPaint> {
+        let Some(key) = backdrop.grain_key(window.scale_factor()) else {
+            self.retire_grain(None, window);
+            return None;
+        };
+        let image = match &self.grain {
+            Some((shown, image)) if *shown == key => Arc::clone(image),
+            _ => {
+                let image = crate::window::backdrop_fallback::grain_image(key);
+                self.retire_grain(Some((key, Arc::clone(&image))), window);
+                image
+            }
+        };
+        Some(GrainPaint {
+            image,
+            points: key.texture.points(),
+            opacity: backdrop.grain_opacity(),
+        })
+    }
+
+    fn retire_raster(
+        &mut self,
+        next: Option<(FallbackRaster, Arc<RenderImage>)>,
+        window: &mut Window,
+    ) {
+        let Some((_, stale)) = std::mem::replace(&mut self.raster, next) else {
+            return;
+        };
+        drop_next_frame(stale, window);
+    }
+
+    fn retire_grain(&mut self, next: Option<(GrainKey, Arc<RenderImage>)>, window: &mut Window) {
+        let Some((_, stale)) = std::mem::replace(&mut self.grain, next) else {
+            return;
+        };
+        drop_next_frame(stale, window);
+    }
+}
+
+fn drop_next_frame(stale: Arc<RenderImage>, window: &mut Window) {
+    window.on_next_frame(move |window, _| {
+        if let Err(error) = window.drop_image(stale) {
+            log::warn!("the old window backdrop could not be freed: {error:#}");
+        }
+    });
 }
 
 #[cfg(test)]
@@ -262,6 +411,27 @@ mod gradient_tests {
         let mixed = blend_gradient(Some(&stop(0.0)), Some(&stop(1.0)), 0.25).expect("both");
         assert!((mixed.colors()[0].r - 0.25).abs() < 1e-5);
         assert_eq!(mixed.len(), 2);
+    }
+
+    #[test]
+    fn different_stop_counts_keep_their_color_at_the_midpoint() {
+        let solid = stop(0.4).colors()[0];
+        let from = BackdropGradient::even(&[solid, solid], [10.0, 10.0], [0.0, 0.0]);
+        let to = BackdropGradient::even(
+            &[
+                stop(0.2).colors()[0],
+                stop(0.6).colors()[0],
+                stop(0.8).colors()[0],
+            ],
+            [0.0, 0.0],
+            [10.0, 10.0],
+        );
+        let mixed = blend_gradient(Some(&from), Some(&to), 0.5).expect("both");
+        assert_eq!(mixed.len(), to.len());
+        assert_eq!(mixed.start_point(), to.start_point());
+        assert_eq!(mixed.end_point(), to.end_point());
+        assert!(mixed.colors().iter().all(|color| color.a == 1.0));
+        assert!((mixed.colors()[1].r - 0.5).abs() < 1e-5);
     }
 
     #[test]

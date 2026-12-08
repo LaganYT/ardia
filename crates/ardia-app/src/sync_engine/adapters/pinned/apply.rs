@@ -45,7 +45,7 @@ fn text(v: &Value, key: &str) -> Option<String> {
 fn pin_value(v: &Value) -> PinValue {
     PinValue {
         g: text(v, "g"),
-        u: text(v, "u").unwrap_or_default(),
+        u: ardia_state::tabs::app_new_tab_address(text(v, "u").unwrap_or_default()),
         t: text(v, "t"),
         i: text(v, "i"),
         ti: text(v, "ti").unwrap_or_default(),
@@ -689,21 +689,36 @@ pub fn pinned_state(
         })
         .collect();
 
-    let gone_keys: Vec<String> = changed
+    let gone_keys: IndexSet<_> = changed
         .iter()
         .filter(|k| k.starts_with(PIN_TAB) && !visible.contains_key(*k))
-        .map(|k| k[PIN_TAB.len()..].to_owned())
+        .map(|k| &k[PIN_TAB.len()..])
         .collect();
-    let mut gone_tabs: Vec<String> = Vec::new();
-    for key in gone_keys {
-        let id = tid(&mut ids, &s, profile, &key);
+    let mut gone_tabs = IndexSet::new();
+    for &key in &gone_keys {
+        let id = tid(&mut ids, &s, profile, key);
         if contained(&s, &id)
             && s.tabs
                 .get(id.as_str())
                 .is_some_and(|t| scope.contains(&t.window_id))
         {
-            gone_tabs.push(id);
+            gone_tabs.insert(id);
         }
+    }
+    if !gone_keys.is_empty() {
+        gone_tabs.extend(
+            s.windows
+                .values()
+                .filter(|w| w.kind == WindowKind::Main)
+                .flat_map(|w| w.tab_ids.iter())
+                .filter_map(|id| s.tabs.get(id))
+                .filter(|t| {
+                    &t.profile_id == profile
+                        && t.pin.as_ref().is_some_and(TabPin::is_tile)
+                        && gone_keys.contains(t.pin_key())
+                })
+                .map(|t| t.id.to_string()),
+        );
     }
     let removable: Vec<TabId> = gone_tabs
         .iter()
@@ -718,7 +733,7 @@ pub fn pinned_state(
                 t.page.has_page() || w.active_tab_ids.values().any(|a| a.as_str() == id.as_str());
             !kept
                 && w.tab_ids.iter().any(|other| {
-                    other.as_str() != id.as_str() && !gone_tabs.iter().any(|g| g == other.as_str())
+                    other.as_str() != id.as_str() && !gone_tabs.contains(other.as_str())
                 })
         })
         .map(|id| TabId::new(id.as_str()))
@@ -1111,3 +1126,22 @@ pub fn pinned_state(
 }
 
 const PIN_HOME_KEY: &str = super::PIN_HOME;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn synced_pins_bring_chromiums_new_tab_address_home_as_ardias() {
+        let pin = pin_value(&json!({"u": "chrome://newtab/", "ti": "New Tab"}));
+        assert_eq!(pin.u, ardia_state::tabs::NEW_TAB_ADDRESS);
+        let kept = pin_value(&json!({"u": "https://mail.example/"}));
+        assert_eq!(kept.u, "https://mail.example/");
+        assert_eq!(
+            synced_home(Some(&json!("CHROME-NATIVE://newtab"))).as_deref(),
+            Some(ardia_state::tabs::NEW_TAB_ADDRESS)
+        );
+        assert_eq!(synced_home(Some(&json!(""))), None);
+    }
+}

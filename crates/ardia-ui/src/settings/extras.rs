@@ -1333,6 +1333,34 @@ pub fn handed_over(view: &SettingsWindowView, profile: &ProfileId) -> Option<Str
     handed_over_note(&effective_choice(stored.as_deref(), &plugins), &plugins)
 }
 
+pub fn kept_off_by_extensions_note(names: &[&str]) -> Option<String> {
+    let who = match names {
+        [] => return None,
+        [one] => (*one).to_owned(),
+        [one, two] => format!("{one} and {two}"),
+        [first, rest @ ..] => format!("{first} and {} others", rest.len()),
+    };
+    Some(format!(
+        "{who} can keep this off. To let Ardia manage passwords, turn it off in Extensions."
+    ))
+}
+
+pub fn passwords_kept_off_note(view: &SettingsWindowView, profile: &ProfileId) -> Option<String> {
+    let extensions = subpages::extensions_of(view, profile)?;
+    let names: Vec<&str> = extensions
+        .iter()
+        .filter(|ext| {
+            ext.enabled
+                && ext
+                    .permissions
+                    .iter()
+                    .any(|p| p == ardia_state::extension_rules::PRIVACY_WARNING)
+        })
+        .map(|ext| ext.name.as_str())
+        .collect();
+    kept_off_by_extensions_note(&names)
+}
+
 pub fn password_manager_popup(view: &SettingsWindowView, profile: &ProfileId) -> AnyElement {
     let p = view.look.p;
     let plugins = manager_plugins(view);
@@ -2119,6 +2147,17 @@ mod tests {
             setup_code_description(Some(&Err(setup_code::ERROR_SHAPE))),
             setup_code::ERROR_SHAPE
         );
+    }
+
+    #[test]
+    fn an_extension_that_can_keep_passwords_off_is_named() {
+        assert_eq!(kept_off_by_extensions_note(&[]), None);
+        assert_eq!(
+            kept_off_by_extensions_note(&["iCloud Passwords"]).as_deref(),
+            Some("iCloud Passwords can keep this off. To let Ardia manage passwords, turn it off in Extensions.")
+        );
+        let many = kept_off_by_extensions_note(&["A", "B", "C"]).unwrap();
+        assert!(many.starts_with("A and 2 others can keep this off."));
     }
 
     #[test]

@@ -844,12 +844,37 @@ impl AppCoordinator {
             }
             EngineEvent::TabRemoved { window, tab } => {
                 self.finish_adopting_offer(tab, false);
-                self.hidden_tab_removed(window, tab)
+                self.hidden_tab_removed(window, tab);
+                let reparented_from_home = {
+                    let mut bridge = self.bridge.lock();
+                    let from_home = bridge
+                        .tabs
+                        .by_right(&tab)
+                        .and_then(|state_tab| bridge.tab_homes.get(state_tab))
+                        .and_then(|home| bridge.windows.by_left(home))
+                        .is_some_and(|home_window| *home_window == window);
+                    from_home && bridge.reparenting_tabs.remove(&tab)
+                };
+                if reparented_from_home {
+                    self.on_tab_will_close(tab);
+                }
             }
             EngineEvent::RendererGone { .. } => {}
             EngineEvent::TabActivated { window, tab } => self.on_tab_activated(window, tab),
-            EngineEvent::ActivationRequested { tab, .. } => {
-                if let Some(tab) = self.state_tab(tab) {
+            EngineEvent::ActivationRequested {
+                tab: engine_tab, ..
+            } => {
+                {
+                    let mut bridge = self.bridge.lock();
+                    if bridge.leave_states.get(&engine_tab)
+                        == Some(&crate::coordinator::LeaveState::Asking)
+                    {
+                        bridge
+                            .leave_states
+                            .insert(engine_tab, crate::coordinator::LeaveState::Prompting);
+                    }
+                }
+                if let Some(tab) = self.state_tab(engine_tab) {
                     self.dispatch_quietly(Action::ActivateTab { tab: tab.clone() });
                     if let Some(window) = self.window_of(&tab) {
                         self.dispatch_quietly(Action::FocusWindow {
@@ -1201,15 +1226,7 @@ impl AppCoordinator {
                 ardia_telemetry::counts::count("handoffs_continued");
                 self.open_url_at(&url, crate::links::Batch::SINGLE);
             }
-            EngineEvent::DockReopen {
-                has_visible_windows,
-            } => {
-                crate::link_activation::reopened();
-                ardia_telemetry::counts::count("dock_reopens");
-                if !has_visible_windows {
-                    self.open_last_window_or_new(crate::last_window::LastWindowSource::Dock);
-                }
-            }
+            EngineEvent::DockReopen => self.effect(ShellEffect::DockReopened),
             EngineEvent::WindowRequested => self.open_relaunch_window(),
             EngineEvent::MenuCommand { command, arg } if command == "terminateRequested" => {
                 self.terminate_requested(arg.as_deref());
@@ -1285,6 +1302,9 @@ impl AppCoordinator {
                     } else {
                         self.extension_actions_changed();
                     }
+                }
+                ardia_engine::ServiceTopic::ExtensionGrants => {
+                    self.extension_grants_changed(&service.payload)
                 }
                 ardia_engine::ServiceTopic::HistoryChanged => self.engine_history_changed(&service),
                 ardia_engine::ServiceTopic::BookmarksChanged => {
@@ -1719,6 +1739,22 @@ impl AppCoordinator {
             return;
         };
         let now = std::time::Instant::now();
+        let state = self.store.snapshot();
+        let chosen = self.state_tab(tab);
+        let in_hidden_profile_strip = chosen.as_ref().is_some_and(|chosen| {
+            state.window(window.as_str()).is_some_and(|w| {
+                state.tab(chosen.as_str()).is_some_and(|t| {
+                    crate::reconcile::canonical_profile_folder(&state, &t.profile_id)
+                        != crate::reconcile::canonical_profile_folder(&state, &w.profile_id)
+                })
+            })
+        });
+        if in_hidden_profile_strip {
+            let mut bridge = self.bridge.lock();
+            let _ = bridge.strip_follow.take_inserted(tab, now);
+            let _ = bridge.strip_follow.is_echo(&window, tab, now);
+            return;
+        }
         let (chosen, left_closed, trigger) = {
             let mut bridge = self.bridge.lock();
             let previous = bridge.engine_active.insert(window.clone(), tab);
@@ -1741,7 +1777,6 @@ impl AppCoordinator {
             };
             (bridge.tabs.by_right(&tab).cloned(), left_closed, trigger)
         };
-        let state = self.store.snapshot();
         let shown = state.active_tab(window.as_str()).map(|t| t.id.clone());
         let follows = chosen.as_ref().filter(|chosen| {
             !left_closed
@@ -2464,6 +2499,7 @@ impl AppCoordinator {
         }
         let (state_tab, bound_engine_profile, ours, window_closing) = {
             let mut bridge = self.bridge.lock();
+            bridge.reparenting_tabs.remove(&tab);
             let ours = bridge.closing_tabs.remove(&tab);
             let state_tab = bridge.tabs.by_right(&tab).cloned();
             let bound_engine_profile = state_tab

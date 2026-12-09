@@ -103,8 +103,9 @@ pub fn parse_coming_soon(text: &str) -> Vec<ComingSoonEntry> {
         .collect()
 }
 
-pub fn bundled_coming_soon() -> Vec<ComingSoonEntry> {
-    parse_coming_soon(PIN_TEXT)
+pub fn bundled_coming_soon() -> &'static [ComingSoonEntry] {
+    static ENTRIES: std::sync::OnceLock<Vec<ComingSoonEntry>> = std::sync::OnceLock::new();
+    ENTRIES.get_or_init(|| parse_coming_soon(PIN_TEXT))
 }
 
 impl PinEntry {
@@ -121,6 +122,10 @@ fn is_sha(text: &str) -> bool {
 }
 
 pub fn parse_pin(text: &str) -> Vec<PinEntry> {
+    parse_pin_for(text, PLATFORM_ARTIFACT)
+}
+
+fn parse_pin_for(text: &str, platform: &str) -> Vec<PinEntry> {
     let Ok(doc) = serde_json::from_str::<Value>(text) else {
         return Vec::new();
     };
@@ -131,7 +136,7 @@ pub fn parse_pin(text: &str) -> Vec<PinEntry> {
         .iter()
         .filter_map(|plugin| {
             let name = plugin.get("name")?.as_str().filter(|n| is_name(n))?;
-            let artifact = plugin.get("artifacts")?.get(PLATFORM_ARTIFACT)?;
+            let artifact = plugin.get("artifacts")?.get(platform)?;
             let sha = artifact.get("sha256")?.as_str().filter(|s| is_sha(s))?;
             let file = artifact
                 .get("file")
@@ -406,5 +411,36 @@ mod tests {
         assert!(cli.trusts(&cli.sha256));
         assert!(cli.trusts(TRUSTED_HISTORY[2]));
         assert!(!cli.trusts(&"0".repeat(64)));
+    }
+
+    #[test]
+    fn every_platform_installs_a_plugin_folder_never_the_standalone_command() {
+        let platforms = [
+            "macos-arm64",
+            "macos-x64",
+            "linux-x64",
+            "linux-arm64",
+            "windows-x64",
+            "windows-arm64",
+        ];
+        assert!(platforms.contains(&PLATFORM_ARTIFACT));
+        let linux = parse_pin_for(PIN_TEXT, "linux-x64");
+        assert!(
+            linux.iter().any(|entry| entry.name == "cli"),
+            "Command Line has a Linux x86_64 build to install"
+        );
+        for platform in platforms {
+            for entry in parse_pin_for(PIN_TEXT, platform) {
+                let expected = format!("{}-plugin-{}-{platform}.tar.gz", entry.name, entry.version);
+                assert_eq!(
+                    entry.file.as_deref(),
+                    Some(expected.as_str()),
+                    "{} pins {platform} to an archive that isn't its {}/ plugin folder",
+                    entry.name,
+                    entry.name
+                );
+                assert!(entry.v3, "{} {platform} is a manifest 3 plugin", entry.name);
+            }
+        }
     }
 }

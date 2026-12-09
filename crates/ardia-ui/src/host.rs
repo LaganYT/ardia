@@ -388,6 +388,18 @@ pub trait UiHost: Send + Sync + 'static {
         None
     }
 
+    fn sidebar_player_tabs(&self, window_id: &WindowId, profile_id: &ProfileId) -> Vec<TabId> {
+        self.sidebar_player_tab(window_id, profile_id)
+            .into_iter()
+            .collect()
+    }
+
+    fn choose_sidebar_player(&self, _window_id: &WindowId, _profile_id: &ProfileId, _tab: TabId) {}
+
+    fn media_artwork(&self, _profile: &ProfileId, _url: &str) -> Option<Arc<Image>> {
+        None
+    }
+
     fn media_pip_open(&self, _tab_id: &TabId) -> bool {
         false
     }
@@ -403,6 +415,10 @@ pub trait UiHost: Send + Sync + 'static {
     }
 
     fn screen_recording_allowed(&self) -> bool {
+        false
+    }
+
+    fn native_display_picker(&self, _tab_id: &TabId) -> bool {
         false
     }
 
@@ -818,6 +834,11 @@ pub trait UiHost: Send + Sync + 'static {
         ReaderStatus::default()
     }
 
+    fn installed_app(&self, tab_id: &TabId) -> Option<String> {
+        let _ = tab_id;
+        None
+    }
+
     fn toggle_reader(&self, tab_id: TabId) {
         let _ = tab_id;
     }
@@ -946,6 +967,10 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn take_pages_to_refocus(&self, _window: &WindowId) -> Vec<TabId> {
         Vec::new()
+    }
+
+    fn native_menu_open(&self) -> bool {
+        false
     }
 
     fn set_page_inert(&self, _window: WindowId, _inert: bool) {}
@@ -1667,6 +1692,7 @@ pub enum PageCommand {
     PrintWithSystemDialog,
     SavePage,
     InstallPageAsApp,
+    OpenInApp,
     ViewSource,
 }
 

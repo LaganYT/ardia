@@ -69,6 +69,38 @@
     pagePosition.position = Math.max(0, pagePosition.duration > 0 ? Math.min(to, pagePosition.duration) : to);
     pagePosition.at = Date.now();
   };
+  const ARTWORK_URL_MAX_LENGTH = 2048;
+  const isFetchableArt = (src) => typeof src === "string" && src.length <= ARTWORK_URL_MAX_LENGTH && /^https?:/i.test(src);
+  const isSizeGap = (c) => c === " " || c === "\t" || c === "\n" || c === "\r" || c === "\f";
+  const largestSide = (sizes) => {
+    const text = typeof sizes === "string" ? sizes : "";
+    let best = 0;
+    let side = 0;
+    let leading = true;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (isSizeGap(c)) {
+        side = 0;
+        leading = true;
+      } else if (leading && c >= "0" && c <= "9") {
+        side = side > 100000 ? side : side * 10 + +c;
+        if (side > best) best = side;
+      } else {
+        leading = false;
+      }
+    }
+    return best;
+  };
+  const isBlank = (text) => {
+    for (let i = 0; i < text.length; i++) if (text[i] > " ") return false;
+    return true;
+  };
+  const posterOf = (m) => {
+    if (m.tagName !== "VIDEO" || !isFetchableArt(m.poster)) return null;
+    const named = typeof m.getAttribute === "function" ? m.getAttribute("poster") : null;
+    return typeof named === "string" && isBlank(named) ? null : m.poster;
+  };
+  const rankedArt = (artwork) => Array.from(artwork).filter(Boolean).sort((a, b) => largestSide(b.sizes) - largestSide(a.sizes)).map((a) => a.src);
   let queued = false;
   const report = () => {
     queued = false;
@@ -80,7 +112,9 @@
       post("nowPlaying", null);
     } else {
       const meta = session && session.metadata;
-      const art = meta && meta.artwork && meta.artwork.length ? meta.artwork[meta.artwork.length - 1].src : null;
+      const poster = posterOf(m);
+      const named = meta && meta.artwork && meta.artwork.length ? rankedArt(meta.artwork) : [];
+      const art = named.find(isFetchableArt) || poster || (named.length ? named[0] : null);
       const state = fromSession !== "none" ? fromSession : playing(m) ? "playing" : "paused";
       const duration = pagePosition && pagePosition.duration > 0 ? pagePosition.duration : m.duration;
       post("nowPlaying", {
@@ -152,7 +186,7 @@
     },
     true,
   );
-  const mediaFaultSites = ["netflix.com","disneyplus.com","max.com","hbomax.com","primevideo.com","hulu.com","tv.apple.com","music.apple.com","open.spotify.com","peacocktv.com","paramountplus.com","crunchyroll.com","hotstar.com","jiohotstar.com","v.qq.com","audible.com","audible.co.uk","audible.ca","audible.com.au","audible.de","audible.fr","audible.it","audible.es","audible.co.jp","audible.in","audible.com.br","canalplus.com","mycanal.fr","tv.youtube.com","osnplus.com","anghami.com","unext.jp"];
+  const mediaFaultSites = ["netflix.com","disneyplus.com","max.com","hbomax.com","primevideo.com","hulu.com","hulu.jp","tv.apple.com","music.apple.com","open.spotify.com","peacocktv.com","paramountplus.com","crunchyroll.com","hotstar.com","jiohotstar.com","v.qq.com","audible.com","audible.co.uk","audible.ca","audible.com.au","audible.de","audible.fr","audible.it","audible.es","audible.co.jp","audible.in","audible.com.br","canalplus.com","mycanal.fr","tv.youtube.com","osnplus.com","anghami.com","unext.jp"];
   if (location.protocol === "https:" && mediaFaultSites.some((site) => location.hostname === site || location.hostname.endsWith("." + site))) {
     let faultsRelayed = 0;
     document.addEventListener(

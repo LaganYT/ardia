@@ -10,6 +10,7 @@ use ardia_state::model::TabLayout;
 use ardia_state::settings::{DEFAULT_PAGE_ZOOM_STOPS, Settings, SettingsPatch};
 use ardia_state::shortcuts::Platform;
 use ardia_state::{Action, ProfileId};
+use ardia_theme::SidebarTextSize;
 use gpui::{
     AnyElement, FontWeight, Hsla, IntoElement, ParentElement, SharedString, Styled, div,
     prelude::*, rgb,
@@ -79,6 +80,12 @@ pub fn note_settings_picks(patch: &SettingsPatch) {
             "commandBarPlacement" => match text(key)? {
                 "field" => "command_bar_picks_field",
                 _ => "command_bar_picks_centred",
+            },
+            "containerIndicator" => match text(key)? {
+                "tint" => "container_indicator_picks_tint",
+                "lines" => "container_indicator_picks_lines",
+                "glossy" => "container_indicator_picks_glossy",
+                _ => return None,
             },
             "tabStripMode" => match text(key)? {
                 "simple" => "tab_strip_mode_picks_simple",
@@ -1785,6 +1792,52 @@ fn tab_strip_mode(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
     form_field(view, row, body)
 }
 
+pub const CONTAINER_INDICATORS: [(&str, &str, &str); 3] = [
+    ("tint", "Tint", "The tab takes on the container colour."),
+    ("lines", "Lines", "A coloured line marks the tab."),
+    ("glossy", "Glossy", "A colour sheen fades down the tab."),
+];
+
+fn tab_indicator(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
+    let current = match text_value(&view.state.settings, "containerIndicator").as_str() {
+        "lines" => "lines",
+        "glossy" => "glossy",
+        _ => "tint",
+    };
+    let body = div()
+        .flex()
+        .gap(px(16.))
+        .children(
+            CONTAINER_INDICATORS
+                .into_iter()
+                .map(|(value, title, caption)| {
+                    let msg = if value == current {
+                        Msg::Noop
+                    } else {
+                        set("containerIndicator", value)
+                    };
+                    picture_card(
+                        view,
+                        Card {
+                            id: SharedString::from(format!("card:{}:{value}", row.id)),
+                            title,
+                            caption: caption.into(),
+                            selected: value == current,
+                            height: PICTURE_MEDIUM,
+                            picture: crate::settings::indicator_previews::preview(
+                                &view.look.p,
+                                ardia_state::settings::ContainerIndicator::from_key(value)
+                                    .unwrap_or_default(),
+                            ),
+                            msg,
+                        },
+                    )
+                }),
+        )
+        .into_any_element();
+    form_field(view, row, body)
+}
+
 fn command_bar_placement(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
     let settings = &view.state.settings;
     let current = if text_value(settings, "commandBarPlacement") == "field" {
@@ -3327,6 +3380,7 @@ fn custom_control(view: &SettingsWindowView, row: &'static Row, which: Custom) -
             })
         }
         Custom::InterfaceSize => interface_size(view),
+        Custom::SidebarTextSize => sidebar_text_size(view, id),
         Custom::DefaultPageZoom => {
             let current = settings.page_zoom_percent().to_string();
             let options = DEFAULT_PAGE_ZOOM_STOPS
@@ -3345,6 +3399,8 @@ fn custom_control(view: &SettingsWindowView, row: &'static Row, which: Custom) -
         | Custom::SyncSectionPart
         | Custom::ProfileBar
         | Custom::ProfileColour
+        | Custom::Containers
+        | Custom::TabIndicator
         | Custom::TabLayout
         | Custom::Buttons
         | Custom::AfterClosing
@@ -3779,6 +3835,8 @@ fn standalone(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
             .into_any_element(),
         Control::Custom(Custom::ProfileBar) => profile_bar(view),
         Control::Custom(Custom::ProfileColour) => profile_colour(view, row),
+        Control::Custom(Custom::Containers) => crate::settings::containers::section(view, row),
+        Control::Custom(Custom::TabIndicator) => tab_indicator(view, row),
         Control::Custom(Custom::TabLayout) => tab_layout(view, row),
         Control::Custom(Custom::AfterClosing) => after_closing(view, row),
         Control::Custom(Custom::TabStripMode) => tab_strip_mode(view, row),
@@ -4343,6 +4401,87 @@ fn interface_size(view: &SettingsWindowView) -> AnyElement {
                 items,
             ))
         })
+        .into_any_element()
+}
+
+pub fn sidebar_text_size_label(size: SidebarTextSize) -> String {
+    match size.name() {
+        Some("large") => "Large".to_owned(),
+        Some("larger") => "Larger".to_owned(),
+        Some(_) => "Default".to_owned(),
+        None => format!("{} pt", size.pt()),
+    }
+}
+
+pub fn set_sidebar_text_size(size: SidebarTextSize) -> Msg {
+    match size.name() {
+        Some(name) => set("sidebarTextSize", name),
+        None => set("sidebarTextSize", size.pt()),
+    }
+}
+
+fn sidebar_text_size(view: &SettingsWindowView, id: &'static str) -> AnyElement {
+    let p = view.look.p;
+    let size = view.state.settings.sidebar_text_size;
+    let emit = view.emit.clone();
+    let steps = u32::from(SidebarTextSize::MAX_POINTS - SidebarTextSize::MIN_POINTS);
+    let options = SidebarTextSize::all()
+        .map(|choice| (choice.pt().to_string(), sidebar_text_size_label(choice)))
+        .collect();
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .when(size != SidebarTextSize::DEFAULT, |this| {
+            this.child(
+                div()
+                    .debug_selector(|| "sidebar-text-size-reset".into())
+                    .child(
+                        IconButton::new("sidebar-text-size-reset", Icon::Undo, &p)
+                            .square(22., 5.)
+                            .glyph(12.)
+                            .tooltip("Back to Default", &p)
+                            .on_click(
+                                view.emit
+                                    .click(set_sidebar_text_size(SidebarTextSize::DEFAULT)),
+                            ),
+                    ),
+            )
+        })
+        .child(
+            div()
+                .debug_selector(|| "slider:sidebarTextSize".into())
+                .w(px(120.))
+                .px(px(7.))
+                .child(
+                    Slider::new("slider:sidebarTextSize", size.fraction(), &p)
+                        .steps(steps)
+                        .keyboard("Sidebar text size", format!("{} pt", size.pt()))
+                        .on_change(move |fraction, window, cx| {
+                            let next = SidebarTextSize::at_fraction(fraction);
+                            if next != size {
+                                emit.send(set_sidebar_text_size(next), window, cx);
+                            }
+                        }),
+                ),
+        )
+        .child(choice_popup(
+            view,
+            id,
+            &size.pt().to_string(),
+            options,
+            90.,
+            false,
+            |value| {
+                value
+                    .parse::<f64>()
+                    .ok()
+                    .and_then(SidebarTextSize::of_points)
+                    .map(set_sidebar_text_size)
+                    .into_iter()
+                    .collect()
+            },
+        ))
         .into_any_element()
 }
 

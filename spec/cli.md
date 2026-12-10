@@ -184,6 +184,11 @@ reaches Ardia two ways (`spec/automation.md`, `spec/control-socket.md`):
   `tabs.waitSettled`, `tabs.hitTest`, `tabs.click` and `tabs.screenshot` are answered by the engine in the browser
   process (`spec/control-socket.md` › Driving a tab from the engine), so `ardia browse` can work against a normal running
   Ardia without the token connection or `--remote-debugging-port`, and with no approval prompt per tab.
+  `tabs.handoff` hands a tab to the person for a step only they can do (a CAPTCHA, a passkey, a one-time code, a
+  site's sign-in approval) and answers when they press Done or Cancel, so an agent that refuses CAPTCHAs waits for
+  the person instead of failing (`spec/control-socket.md` › Handing a tab to the person). `tabs.challenge` names a
+  bot challenge on a tab without touching it, so the agent knows when to hand over (`spec/control-socket.md` › Seeing a
+  bot challenge).
 
 ## The contract
 
@@ -213,7 +218,8 @@ reaches Ardia two ways (`spec/automation.md`, `spec/control-socket.md`):
 - **Release smoke.** `scripts/release/cli-bootstrap-smoke.sh` checks that a fresh profile gets no `ardia` until it installs
   Command Line, and that an installed one gets `ardia` from the signed copy at the pinned version with `ardia tabs`
   answering. `scripts/release/token-smoke.sh` runs `ardia browse` over the real token connection with the app's built-in
-  `ardia`.
+  `ardia`. The React Native release smoke (`smoke.sh`, now on `release/legacy-desktop`) ran both; the GPUI release
+  smoke (`gpui-smoke.sh`) doesn't run them yet, so run them by hand on a candidate until it does.
 - **Telemetry.** The command's events go to the same service under `source = 'ardia-cli'` (the dashboard's CLI health
   page reads them); the What's Sent copy in the app lists them, since the consent is the app's. A new CLI event needs
   that copy changed here.

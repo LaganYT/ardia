@@ -200,6 +200,10 @@ pub enum HostCall {
         profile: ProfileId,
         request: ClearBrowsingData,
     },
+    ClearContainerData {
+        profile: ProfileId,
+        container: ardia_state::ContainerId,
+    },
     ShowMenu(Vec<NativeMenuItem>),
     SetDownloads {
         profiles: Vec<ProfileId>,
@@ -271,9 +275,22 @@ pub enum HostCall {
     },
     StopProgramControl,
     DismissControlPill,
+    AnswerHandoff {
+        tab: TabId,
+        id: String,
+        done: bool,
+    },
+    TakeOverHandoff {
+        tab: TabId,
+        id: String,
+    },
+    FocusPage {
+        tab: TabId,
+    },
 }
 
 type PopupRecord = (String, String, usize, (f32, f32), bool);
+type SidePanelRecord = (String, String, Option<Arc<Image>>, usize);
 
 pub struct HookAsk {
     pub id: String,
@@ -312,6 +329,7 @@ struct Recorded {
     page_holes: Vec<(TabId, ardia_engine::PageHole)>,
     mounted_viewports: HashMap<WindowId, Vec<TabId>>,
     page_presses: std::collections::HashSet<WindowId>,
+    agent_tabs: std::collections::HashSet<TabId>,
     inert_pages: std::collections::HashSet<WindowId>,
     tab_pictures: HashMap<TabId, Arc<gpui::RenderImage>>,
     retired_tab_pictures: Vec<Arc<gpui::RenderImage>>,
@@ -355,6 +373,7 @@ struct Recorded {
     extension_new_tab_page: Option<String>,
     extension_new_tab_tabs: HashMap<TabId, String>,
     popups: HashMap<WindowId, PopupRecord>,
+    side_panels: HashMap<WindowId, SidePanelRecord>,
     casts: HashMap<TabId, CastPanel>,
     import: Option<ImportProgress>,
     imports: u64,
@@ -926,6 +945,17 @@ impl MockUiHost {
         self.recorded.lock().page_overlays.insert(tab, overlay);
     }
 
+    pub fn set_agent_holds(&self, tab: TabId, held: bool) {
+        let mut recorded = self.recorded.lock();
+        if held {
+            recorded.agent_tabs.insert(tab);
+        } else {
+            recorded.agent_tabs.remove(&tab);
+        }
+        drop(recorded);
+        self.signal.emit(HostTopics::PAGE);
+    }
+
     pub fn refuse_page_focus(&self, tab: TabId) {
         self.recorded.lock().page_focus_refused.insert(tab);
     }
@@ -994,6 +1024,25 @@ impl MockUiHost {
                     ),
                 ),
                 None => recorded.popups.remove(&window),
+            };
+        }
+        self.signal.emit(HostTopics::EXTENSIONS);
+    }
+
+    pub fn set_side_panel(&self, window: WindowId, panel: Option<crate::host_data::SidePanelView>) {
+        {
+            let mut recorded = self.recorded.lock();
+            match panel {
+                Some(panel) => recorded.side_panels.insert(
+                    window,
+                    (
+                        panel.extension_id,
+                        panel.title,
+                        panel.icon,
+                        panel.view.map_or(0, |view| view.as_ptr() as usize),
+                    ),
+                ),
+                None => recorded.side_panels.remove(&window),
             };
         }
         self.signal.emit(HostTopics::EXTENSIONS);
@@ -1249,6 +1298,18 @@ impl UiHost for MockUiHost {
 
     fn dismiss_control_pill(&self) {
         self.record(HostCall::DismissControlPill);
+    }
+
+    fn answer_handoff(&self, tab: TabId, id: String, done: bool) {
+        self.record(HostCall::AnswerHandoff { tab, id, done });
+    }
+
+    fn take_over_handoff(&self, tab: TabId, id: String) {
+        self.record(HostCall::TakeOverHandoff { tab, id });
+    }
+
+    fn agent_holds(&self, tab_id: &TabId) -> bool {
+        self.recorded.lock().agent_tabs.contains(tab_id)
     }
 
     fn file_icon(&self, path: &str, _points: f32) -> Option<Arc<gpui::Image>> {
@@ -1897,10 +1958,14 @@ impl UiHost for MockUiHost {
     }
 
     fn focus_page(&self, tab_id: TabId) -> Option<bool> {
-        let mut recorded = self.recorded.lock();
-        recorded.page_focus_asks.push(tab_id.clone());
-        let (page, _) = *recorded.views.get(&tab_id)?;
-        (page != 0).then(|| !recorded.page_focus_refused.contains(&tab_id))
+        let (page, refused) = {
+            let mut recorded = self.recorded.lock();
+            recorded.page_focus_asks.push(tab_id.clone());
+            let (page, _) = *recorded.views.get(&tab_id)?;
+            (page, recorded.page_focus_refused.contains(&tab_id))
+        };
+        self.record(HostCall::FocusPage { tab: tab_id });
+        (page != 0).then_some(!refused)
     }
 
     fn icon_theme_for(&self, tab_id: TabId) -> Option<IconTheme> {
@@ -2168,6 +2233,17 @@ impl UiHost for MockUiHost {
             view: (view != 0).then_some(NativeViewHandle(view as *mut c_void)),
             size,
             sized,
+        })
+    }
+
+    fn side_panel(&self, window_id: &WindowId) -> Option<crate::host_data::SidePanelView> {
+        let (extension_id, title, icon, view) =
+            self.recorded.lock().side_panels.get(window_id).cloned()?;
+        Some(crate::host_data::SidePanelView {
+            extension_id,
+            title,
+            icon,
+            view: (view != 0).then_some(NativeViewHandle(view as *mut c_void)),
         })
     }
 
@@ -2490,6 +2566,20 @@ impl UiHost for MockUiHost {
                 until: request.started_at,
             });
         }
+        let (answer, reply) = futures::channel::oneshot::channel();
+        let _ = answer.send(true);
+        reply
+    }
+
+    fn clear_container_data(
+        &self,
+        profile_id: ProfileId,
+        container: ardia_state::ContainerId,
+    ) -> futures::channel::oneshot::Receiver<bool> {
+        self.record(HostCall::ClearContainerData {
+            profile: profile_id,
+            container,
+        });
         let (answer, reply) = futures::channel::oneshot::channel();
         let _ = answer.send(true);
         reply

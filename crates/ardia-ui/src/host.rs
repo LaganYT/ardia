@@ -706,6 +706,17 @@ pub trait UiHost: Send + Sync + 'static {
         reply
     }
 
+    fn clear_container_data(
+        &self,
+        profile_id: ProfileId,
+        container: ardia_state::ContainerId,
+    ) -> futures::channel::oneshot::Receiver<bool> {
+        let _ = (profile_id, container);
+        let (answer, reply) = futures::channel::oneshot::channel();
+        let _ = answer.send(false);
+        reply
+    }
+
     fn show_menu(
         &self,
         items: Vec<NativeMenuItem>,
@@ -1045,6 +1056,17 @@ pub trait UiHost: Send + Sync + 'static {
     }
 
     fn dismiss_control_pill(&self) {}
+
+    fn answer_handoff(&self, tab: TabId, id: String, done: bool);
+
+    fn take_over_handoff(&self, tab: TabId, id: String) {
+        let _ = (tab, id);
+    }
+
+    fn agent_holds(&self, tab_id: &TabId) -> bool {
+        let _ = tab_id;
+        false
+    }
 
     fn focus_page(&self, tab_id: TabId) -> Option<bool> {
         let _ = tab_id;

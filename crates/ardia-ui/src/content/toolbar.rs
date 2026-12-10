@@ -739,7 +739,13 @@ fn capture_what(camera: bool, microphone: bool, screen: bool) -> String {
 pub const DARK_SITE_GLASS_FILL: f32 = 0.135;
 
 pub fn dark_site_glass(ink: &ToolbarInk) -> bool {
-    ink.text.l > 0.5
+    match ink.fill {
+        Some(fill) => {
+            let fill = fill.to_rgb();
+            !ardia_theme::RgbaColor::new(fill.r, fill.g, fill.b, 1.0).is_light()
+        }
+        None => ink.text.l > 0.5,
+    }
 }
 
 pub fn glass_lit(ink: &ToolbarInk, look: &crate::look::Look) -> Hsla {
@@ -753,7 +759,7 @@ pub fn glass_lit(ink: &ToolbarInk, look: &crate::look::Look) -> Hsla {
 }
 
 pub fn glass_rest(ink: &ToolbarInk) -> Hsla {
-    if ink.text.l > 0.5 {
+    if dark_site_glass(ink) {
         gpui::Rgba {
             r: 118.0 / 255.0,
             g: 138.0 / 255.0,
@@ -1312,6 +1318,22 @@ pub fn sidebar_field_extensions_shown(c: &Chrome, hovered: bool) -> bool {
         || hovered
         || c.host.extension_popup(&c.window.id).is_some()
         || crate::content::toolbar_extensions::drag_of(&c.window.id).is_some()
+}
+
+pub fn sidebar_field_has_accessories(c: &Chrome, room: f32) -> bool {
+    let Some(tab) = c.active else {
+        return false;
+    };
+    let feed = crate::content::toolbar_extensions::feed_from_host(
+        c.host.as_ref(),
+        &c.window.id,
+        Some(&tab.id),
+    );
+    let actions = feed.actions_of(&c.window.profile_id);
+    let casting = feed.casting.contains(&tab.id);
+    let row = &sidebar_field_row();
+    let limit = items_fitting(row, room);
+    trailing_items(casting && limit > 0, actions.len(), limit).count() > 0
 }
 
 pub fn sidebar_field_accessories(
@@ -2261,6 +2283,24 @@ mod tests {
             " /bad%E0%A4"
         );
         assert_eq!(page_host_label("ardia://history"), "ardia://history");
+    }
+
+    #[test]
+    fn the_glass_field_keeps_its_dark_site_capsule_for_dark_sites_only() {
+        let site = |hex: u32| dark_site_glass(&site_ink(ardia_theme::RgbaColor::hex(hex)));
+        assert!(site(0x0D1117));
+        assert!(site(0x3F51B5));
+        assert!(site(0x010409));
+        assert!(
+            !site(0xF5B0AE),
+            "a pastel with light tinted ink is no dark site"
+        );
+        assert!(!site(0xFF9800));
+        assert!(!site(0xFFFFFF));
+        assert_eq!(
+            glass_rest(&site_ink(ardia_theme::RgbaColor::hex(0xF5B0AE))),
+            gpui::transparent_black()
+        );
     }
 
     #[test]

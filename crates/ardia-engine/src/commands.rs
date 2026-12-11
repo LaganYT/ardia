@@ -39,9 +39,6 @@ pub enum TabCommand {
     ZoomStep {
         direction: i32,
     },
-    SetFrozen {
-        frozen: bool,
-    },
     ResolveUnresponsive {
         terminate: bool,
     },
@@ -81,9 +78,6 @@ pub enum TabCommand {
     ResolveAutofillPrompt {
         prompt_id: i64,
         action: AutofillPromptAction,
-    },
-    SetPageBackgroundColor {
-        color: Option<Rgba>,
     },
     SetPageColor {
         color: Option<String>,
@@ -146,7 +140,6 @@ impl TabCommand {
             Self::SetMuted { .. } => "setMuted",
             Self::SetZoom { .. } => "setZoom",
             Self::ZoomStep { .. } => "zoomStep",
-            Self::SetFrozen { .. } => "setFrozen",
             Self::ResolveUnresponsive { .. } => "resolveUnresponsive",
             Self::ShowDevTools => "showDevTools",
             Self::ShowDevToolsPanel { .. } => "showDevToolsPanel",
@@ -162,7 +155,6 @@ impl TabCommand {
             Self::OpenBlockedPopup { .. } => "openBlockedPopup",
             Self::ResolvePasswordPrompt { .. } => "resolvePasswordPrompt",
             Self::ResolveAutofillPrompt { .. } => "resolveAutofillPrompt",
-            Self::SetPageBackgroundColor { .. } => "setPageBackgroundColor",
             Self::SetPageColor { .. } => "setPageColor",
             Self::SetContentsBackgroundColor { .. } => "setContentsBackgroundColor",
             Self::NoteShown { .. } => "noteShown",
@@ -237,7 +229,6 @@ pub enum WindowCommand {
 pub enum ProfileCommand {
     Release,
     SetFlag { flag: ProfileFlag, on: bool },
-    UnloadComponentExtension { extension_id: String },
     WarmSpareRenderer,
     HoldNavigationsUntilRulesetsOf { extension_id: String },
     ReleaseNavigationHold { reason: String },

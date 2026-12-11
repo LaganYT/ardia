@@ -2523,10 +2523,6 @@ NSDictionary<NSString *, ProfileOp> *ProfileOps() {
       @"loadComponentExtension" : ^id(ArdiaCoreEngine *, ArdiaCoreProfile *profile, NSDictionary *a) {
         return [profile loadComponentExtension:Str(a, @"path")];
       },
-      @"unloadComponentExtension" : ^id(ArdiaCoreEngine *, ArdiaCoreProfile *profile, NSDictionary *a) {
-        [profile unloadComponentExtension:Str(a, @"extensionId")];
-        return nil;
-      },
       @"setBoosts" : ^id(ArdiaCoreEngine *, ArdiaCoreProfile *profile, NSDictionary *a) {
         profile.boosts = Str(a, @"json");
         return nil;
@@ -2791,10 +2787,6 @@ NSDictionary<NSString *, TabOp> *TabOps() {
         [tab zoomStep:Int(a, @"direction")];
         return nil;
       },
-      @"setFrozen" : ^id(ArdiaCoreTab *tab, NSDictionary *a) {
-        tab.frozen = Flag(a, @"frozen");
-        return nil;
-      },
       @"resolveUnresponsive" : ^id(ArdiaCoreTab *tab, NSDictionary *a) {
         [tab resolveUnresponsive:Flag(a, @"terminate")];
         return nil;
@@ -2861,10 +2853,6 @@ NSDictionary<NSString *, TabOp> *TabOps() {
       },
       @"resolveAutofillPrompt" : ^id(ArdiaCoreTab *tab, NSDictionary *a) {
         [tab resolveAutofillPrompt:(NSInteger)Integer(a, @"promptId", NSIntegerMin, NSIntegerMax) action:Str(a, @"action")];
-        return nil;
-      },
-      @"setPageBackgroundColor" : ^id(ArdiaCoreTab *tab, NSDictionary *a) {
-        tab.pageBackgroundColor = ColorFrom(a[@"color"]);
         return nil;
       },
       @"setPageColor" : ^id(ArdiaCoreTab *tab, NSDictionary *a) {

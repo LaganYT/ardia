@@ -193,6 +193,10 @@ pub enum ShellEffect {
         ask: u64,
     },
     Confirm(crate::webkit::tabs::ConfirmRequest),
+    ChoosePath {
+        id: u64,
+        request: crate::path_picker::PathRequest,
+    },
     SystemContrast(bool),
     SystemReduceMotion(bool),
     #[cfg(not(target_os = "macos"))]
@@ -267,6 +271,7 @@ pub enum SyncRefreshState {
 #[derive(Default)]
 pub struct Bridge {
     pub linux_page_holds: crate::linux_page_keys::PageHolds,
+    pub path_pickers: crate::path_picker::PathPickers,
     pub windows: BiMap<WindowId, EngineWindowId>,
     pub tabs: BiMap<TabId, EngineTabId>,
     pub tab_homes: HashMap<TabId, WindowId>,
@@ -868,7 +873,7 @@ impl AppCoordinator {
         let _ = self.ensure_control_socket();
     }
 
-    #[cfg(all(test, any(unix, windows)))]
+    #[cfg(all(test, unix))]
     pub(crate) fn set_control_socket_retry_delay(&self, delay: std::time::Duration) {
         self.control_socket.lock().retry_delay = delay;
     }
@@ -892,23 +897,23 @@ impl AppCoordinator {
             .unwrap_or_default()
     }
 
-    #[cfg(all(test, any(unix, windows)))]
+    #[cfg(all(test, unix))]
     pub(crate) fn control_socket_epoch(&self) -> u64 {
         self.control_socket.lock().epoch
     }
 
-    #[cfg(all(test, any(unix, windows)))]
+    #[cfg(all(test, unix))]
     pub(crate) fn take_control_socket_server(&self) -> Option<crate::ipc::socket::ControlServer> {
         self.control_socket.lock().server.take()
     }
 
-    #[cfg(all(test, any(unix, windows)))]
+    #[cfg(all(test, unix))]
     pub(crate) fn control_socket_retry_state(&self) -> (bool, u32) {
         let slot = self.control_socket.lock();
         (slot.retry_scheduled, slot.retries)
     }
 
-    #[cfg(all(test, any(unix, windows)))]
+    #[cfg(all(test, unix))]
     pub(crate) fn control_socket_retry_token(&self) -> u64 {
         self.control_socket.lock().retry_token
     }

@@ -1,8 +1,3 @@
-#![cfg_attr(
-    not(target_os = "macos"),
-    allow(dead_code, unused_imports, unused_variables, unused_mut)
-)]
-
 pub mod acted_full_screen;
 pub mod adaptive_dark;
 pub mod adopt;
@@ -147,6 +142,7 @@ pub mod page_swipe;
 mod page_window_drag;
 pub mod page_zoom;
 pub mod password_app_pairing;
+pub mod path_picker;
 pub mod peek_links;
 pub mod pin_handoff;
 pub mod pip_activation;

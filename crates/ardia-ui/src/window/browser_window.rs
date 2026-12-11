@@ -423,6 +423,9 @@ impl BrowserWindowView {
                 cx.notify();
             }),
             cx.observe_window_appearance(window, |this, window, cx| this.restyle(window, cx)),
+            cx.observe_button_layout_changed(window, |this, _, cx| {
+                crate::scale::sync(&this.state, cx);
+            }),
             cx.observe_window_visibility(window, |this, visibility, _, cx| {
                 crate::sidebar::strip_drag::note_window_visibility(
                     &this.window_id,
@@ -5726,10 +5729,11 @@ impl BrowserWindowView {
         let popup_body = {
             let slot = TabId::new("extension-popup");
             let handle = popup.as_ref().and_then(|popup| popup.view);
-            let background = gpui::white();
+            let background = self.look.p.card;
             self.popup_natives
                 .attach(&slot, false, handle, background, window, cx)
                 .map(|view| {
+                    view.set_background(background, cx);
                     view.set_round_visible_clip(true);
                     self.popup_natives.round(
                         &slot,
@@ -5748,8 +5752,9 @@ impl BrowserWindowView {
                 .filter(|_| panel_motion.current && !panel_motion.moving)
                 .and_then(|panel| panel.view);
             self.popup_natives
-                .attach(&slot, false, handle, gpui::white(), window, cx)
+                .attach(&slot, false, handle, self.look.p.card, window, cx)
                 .map(|view| {
+                    view.set_background(self.look.p.card, cx);
                     view.set_round_visible_clip(true);
                     self.popup_natives.round(
                         &slot,
@@ -5870,6 +5875,11 @@ impl BrowserWindowView {
             toast_focus: Some(&self.toast_focus),
         };
         crate::sidebar::hover_card::run_pending_leave(self.window_id.as_str(), window, cx);
+        let backdrop_fallback = self.backdrop.fallback(window);
+        crate::sidebar::hover_card::note_painted_backdrop(
+            self.window_id.as_str(),
+            self.backdrop.panel_fallback(window),
+        );
         if crate::window::hover_hold::note(&chrome) {
             crate::sidebar::hover_card::interrupt_now(self.window_id.as_str(), window, cx);
             crate::sidebar::strip_hover::interrupt_now(self.window_id.as_str());
@@ -6271,7 +6281,7 @@ impl BrowserWindowView {
             .track_focus(&self.focus)
             .on_any_mouse_down(cx.listener(Self::keep_focus_on_chrome_press))
             .capture_any_mouse_down(cx.listener(|view, _, _, _| view.pointer_exited = false))
-            .children(self.backdrop.fallback(window))
+            .children(backdrop_fallback)
             .child(pointer_tracker(cx))
             .child(crate::sidebar::tab_switcher::press_catcher(
                 self.window_id.as_str(),
@@ -6466,7 +6476,6 @@ impl BrowserWindowView {
                 this.child(floating_sidebar(
                     &chrome,
                     rect,
-                    crate::window::looks_active_in(window, cx),
                     self.holds_key_appearance(cx),
                     peek_controls,
                     self.backdrop.panel_fallback(window),

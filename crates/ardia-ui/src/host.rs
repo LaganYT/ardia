@@ -1363,8 +1363,8 @@ pub trait UiHost: Send + Sync + 'static {
         let _ = name;
     }
 
-    fn turn_plugin_on(&self, name: String) {
-        let _ = name;
+    fn turn_plugin_on(&self, name: String, reviewed: String) {
+        let _ = (name, reviewed);
     }
 
     fn plugin_programs(&self) -> Vec<crate::plugins::model::PluginPrograms> {
@@ -1876,6 +1876,8 @@ pub struct PluginDetail {
     pub plugins_folder: String,
     pub unsaved: bool,
     pub auto_update: Option<(String, String)>,
+    pub removable: bool,
+    pub access_hash: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

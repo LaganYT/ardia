@@ -1708,7 +1708,15 @@ pub const PHRASES: &[(&str, &[&str])] = &[
             "install",
         ],
     ),
-    ("plugins.cli", &["official plugin", "built in plugin"]),
+    (
+        "plugins.cli",
+        &[
+            "official plugin",
+            "built in plugin",
+            "let programs control ardia",
+            "ardia command",
+        ],
+    ),
     ("plugins.ai", &["official plugin", "built in plugin"]),
     (
         "plugins.plugins",

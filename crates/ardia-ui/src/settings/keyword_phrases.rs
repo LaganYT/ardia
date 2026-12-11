@@ -1112,6 +1112,17 @@ pub const PHRASES: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "appearance.adaptiveDarkMode",
+        &[
+            "dark websites",
+            "dark pages",
+            "force dark",
+            "dark reader",
+            "night mode",
+            "darken websites",
+        ],
+    ),
+    (
         "appearance.interfaceStyle",
         &[
             "liquid glass",

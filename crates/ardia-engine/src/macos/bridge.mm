@@ -6,6 +6,7 @@
 
 #import "ArdiaCore.h"
 #import "answers.h"
+#import "code_range.h"
 #import "bridge.h"
 #import "pip/ACPiPHost.h"
 #import "capture/ACCapture.h"
@@ -1906,9 +1907,15 @@ NSMutableSet<ABPopupWindow *> *PopupWindows() {
   [super setFrameSize:size];
   const CGFloat inset = 10, glyph = 16, gap = 5;
   const CGFloat text = ceil(_origin.intrinsicContentSize.height);
-  _glyph.frame = NSMakeRect(inset, floor((size.height - glyph) / 2), glyph, glyph);
+  NSRect glyphTarget = NSMakeRect(inset, floor((size.height - glyph) / 2), glyph, glyph);
+  if (!NSEqualRects(_glyph.frame, glyphTarget)) {
+    _glyph.frame = glyphTarget;
+  }
   const CGFloat left = inset + glyph + gap;
-  _origin.frame = NSMakeRect(left, floor((size.height - text) / 2), MAX(size.width - left - inset, 0), text);
+  NSRect originTarget = NSMakeRect(left, floor((size.height - text) / 2), MAX(size.width - left - inset, 0), text);
+  if (!NSEqualRects(_origin.frame, originTarget)) {
+    _origin.frame = originTarget;
+  }
 }
 
 - (void)drawRect:(NSRect)dirtyRect {
@@ -3500,9 +3507,9 @@ struct OwnPanel {
 };
 
 bool FromChromium() {
-  for (NSString *frame in NSThread.callStackSymbols)
-    if ([frame containsString:@"Chromium Framework"]) return true;
-  return false;
+  static ardia_code_range::CodeRange chromium;
+  if (!chromium.end) chromium = ardia_code_range::TextOfImageHolding((__bridge const void *)WindowClass());
+  return ardia_code_range::AnyAddressIn(chromium, NSThread.callStackReturnAddresses);
 }
 
 uint64_t ParentIdent(NSWindow *parent) {
@@ -3532,9 +3539,9 @@ void ReturnPicks(NSSavePanel *panel, NSArray<NSURL *> *picks) {
 
 bool Answered(NSSavePanel *panel, NSWindow *parent, NSModalResponse *response) {
   if (gOwnPanels > 0 || !parent || !Hosted()) return false;
+  if ([panel isKindOfClass:NSOpenPanel.class]) return false;
   const uint64_t window = ParentIdent(parent);
   if (!window || !FromChromium()) return false;
-  if ([panel isKindOfClass:NSOpenPanel.class]) return false;
   NSArray<NSString *> *paths = ardia_answers::ChosenPaths(Answer(@{
     @"question" : @"armedFilePanel",
     @"window" : @(window),
@@ -4135,8 +4142,9 @@ NSAlert *BuildAlert(NSDictionary *spec, NSTextField *__autoreleasing *field) {
   }
   id fieldSpec = spec[@"field"];
   if ([fieldSpec isKindOfClass:NSDictionary.class]) {
-    NSTextField *text = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 260, 24)];
-    text.stringValue = OptStr(fieldSpec, @"value") ?: @"";
+    NSTextField *text = [NSTextField textFieldWithString:OptStr(fieldSpec, @"value") ?: @""];
+    text.frame = NSMakeRect(0, 0, 340, 24);
+    text.usesSingleLineMode = YES;
     text.placeholderString = OptStr(fieldSpec, @"placeholder");
     alert.accessoryView = text;
     if (field) *field = text;
@@ -4317,7 +4325,14 @@ extern "C" ArdiaBridgeStatus ardia_bridge_alert_describe(const char *json, char 
       @"buttons" : buttons,
       @"cancel" : EscapeButton(alert),
       @"suppression" : alert.showsSuppressionButton ? alert.suppressionButton.title : NSNull.null,
-      @"field" : field ? @{@"value" : field.stringValue ?: @"", @"placeholder" : field.placeholderString ?: @""} : NSNull.null,
+      @"field" : field ? @{
+        @"value" : field.stringValue ?: @"",
+        @"placeholder" : field.placeholderString ?: @"",
+        @"width" : @(NSWidth(field.frame)),
+        @"singleLine" : @(field.usesSingleLineMode),
+        @"scrollable" : @(field.cell.isScrollable),
+        @"wraps" : @(field.cell.wraps),
+      } : NSNull.null,
     });
     return ARDIA_BRIDGE_OK;
   });

@@ -548,6 +548,105 @@ mod mac {
         film_a_group_folding("fold-active-outside", None, false);
     }
 
+    fn film_a_space_switch_between_top_apps_and_none() {
+        for appearance in ["dark", "light"] {
+            let mut spaces = None;
+            let mut shot = Shot::open(|host, window| {
+                host.dispatch(Action::UpdateSettings {
+                    patch: SettingsPatch::new()
+                        .set("addressBar", "sidebar")
+                        .set("appearance", appearance),
+                    from_sync: false,
+                });
+                let open = |name: &str| -> TabId {
+                    host.store()
+                        .dispatch(Action::NewTab {
+                            window: window.clone(),
+                            tab: NewTab {
+                                url: Some(format!("https://{name}.example/")),
+                                ..NewTab::default()
+                            },
+                        })
+                        .expect("a new tab")
+                        .tab
+                        .expect("the tab")
+                };
+                let (home, top_row) = {
+                    let state = host.store().snapshot();
+                    let opened = state.window(window.as_str()).expect("the window");
+                    (
+                        opened.profile_id.clone(),
+                        opened
+                            .active_tab()
+                            .cloned()
+                            .expect("the window's first tab"),
+                    )
+                };
+                for name in ["tasks", "search"] {
+                    host.dispatch(Action::SetPin {
+                        tab: open(name),
+                        pin: Some(ardia_state::model::TabPin::TILE),
+                    });
+                }
+                open("home-second");
+                host.dispatch(Action::ActivateTab { tab: top_row });
+                host.dispatch(Action::CreateProfile {
+                    name: "Work".into(),
+                    color: None,
+                    icon: None,
+                });
+                let work = host
+                    .store()
+                    .snapshot()
+                    .profile_order
+                    .iter()
+                    .find(|p| **p != home)
+                    .cloned()
+                    .expect("the work space");
+                host.dispatch(Action::SwitchProfile {
+                    window: window.clone(),
+                    profile: work.clone(),
+                });
+                let work_top = host
+                    .store()
+                    .snapshot()
+                    .window(window.as_str())
+                    .and_then(|opened| opened.active_tab().cloned());
+                let first = open("work-first");
+                open("work-second");
+                host.dispatch(Action::ActivateTab {
+                    tab: work_top.unwrap_or(first),
+                });
+                host.dispatch(Action::SwitchProfile {
+                    window: window.clone(),
+                    profile: home.clone(),
+                });
+                spaces = Some((home, work));
+            });
+            let (home, work) = spaces.expect("two spaces");
+            let name = format!("space-switch-top-apps-{appearance}");
+            let frame = std::time::Duration::from_micros(16_667);
+            ardia_ui::sidebar::motion_clock::step_by_hand();
+            for _ in 0..15 {
+                ardia_ui::sidebar::motion_clock::advance(frame);
+                shot.film_frame(&name, 0, 240, 240);
+            }
+            let mut n = 0;
+            for profile in [work, home] {
+                shot.host.dispatch(Action::SwitchProfile {
+                    window: shot.window.clone(),
+                    profile,
+                });
+                for _ in 0..30 {
+                    n += 1;
+                    shot.film_frame(&name, n, 240, 240);
+                    ardia_ui::sidebar::motion_clock::advance(frame);
+                }
+            }
+            ardia_ui::sidebar::motion_clock::run_freely();
+        }
+    }
+
     fn film_the_sidebar_closing() {
         let mut tabs: Vec<TabId> = Vec::new();
         let mut shot = Shot::open(|host, window| tabs = titled_tabs(host, window, 6));
@@ -781,6 +880,123 @@ mod mac {
             "the switcher stays open while its keys are held"
         );
         shot.save("tab-switcher-split", 0, 2000);
+    }
+
+    fn key(shot: &mut Shot, keys: &'static str) {
+        shot.cx
+            .update_window(shot.handle, |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse(keys).expect("a keystroke"),
+                        is_held: false,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            })
+            .expect("the window is open");
+        shot.settle();
+    }
+
+    fn shoot_the_copy_url_hint_after_copying_the_address() {
+        let layouts = [
+            ("toolbar", None, "toolbar"),
+            ("sidebar", None, "sidebar"),
+            ("sidebar-auto-hide", Some("autoHideTabs"), "sidebar"),
+            ("minimalism", Some("minimalismMode"), "toolbar"),
+        ];
+        for (layout, flag, address_bar) in layouts {
+            for look in ["light", "dark"] {
+                shoot_the_copy_url_hint_in(layout, flag, address_bar, look);
+            }
+        }
+    }
+
+    fn shoot_the_copy_url_hint_in(layout: &str, flag: Option<&str>, address_bar: &str, look: &str) {
+        let mut shot = Shot::open(|host, _| {
+            let mut patch = SettingsPatch::new()
+                .set("appearance", look)
+                .set("addressBar", address_bar);
+            if let Some(setting) = flag {
+                patch = patch.set(setting, true);
+            }
+            host.dispatch(Action::UpdateSettings {
+                patch,
+                from_sync: false,
+            });
+        });
+        key(&mut shot, "cmd-l");
+        key(&mut shot, "cmd-c");
+        key(&mut shot, "escape");
+        for _ in 0..10 {
+            shot.cx.advance_clock(std::time::Duration::from_millis(100));
+            shot.settle();
+        }
+        assert!(
+            shot.cx
+                .update_window(shot.handle, |_, window, _| window
+                    .debug_bounds("toast-keys")
+                    .is_some())
+                .expect("the window is open"),
+            "the hint's keycap is drawn in the {layout} layout"
+        );
+        shot.save(&format!("copy-url-hint-{layout}-{look}"), 0, 2000);
+    }
+
+    fn film_the_copy_url_hint_arriving() {
+        for look in ["light", "dark"] {
+            let mut shot = Shot::open(|host, _| {
+                host.dispatch(Action::UpdateSettings {
+                    patch: SettingsPatch::new().set("appearance", look),
+                    from_sync: false,
+                });
+            });
+            key(&mut shot, "cmd-l");
+            key(&mut shot, "cmd-c");
+            let frame = std::time::Duration::from_micros(16_667);
+            ardia_ui::sidebar::motion_clock::step_by_hand();
+            key(&mut shot, "escape");
+            for n in 0..48 {
+                save_toast_frame(&mut shot, &format!("copy-url-hint-film-{look}"), n);
+                ardia_ui::sidebar::motion_clock::advance(frame);
+            }
+            ardia_ui::sidebar::motion_clock::run_freely();
+        }
+    }
+
+    fn save_toast_frame(shot: &mut Shot, name: &str, n: usize) {
+        shot.cx
+            .update_window(shot.handle, |_, window, _| window.refresh())
+            .expect("the window is open");
+        shot.cx.run_until_parked();
+        let image = shot
+            .cx
+            .capture_screenshot(shot.handle)
+            .expect("an offscreen render");
+        let (viewport, toasts) = shot
+            .cx
+            .update_window(shot.handle, |_, window, _| {
+                (
+                    f32::from(window.viewport_size().width),
+                    window.debug_bounds("toasts"),
+                )
+            })
+            .expect("the window is open");
+        let toasts = toasts.expect("the hint's layer is drawn");
+        let scale = image.width() as f32 / viewport;
+        let centre = f32::from(toasts.center().x);
+        let (width, height) = (520.0, 90.0);
+        let left = ((centre - width / 2.0).max(0.0) * scale) as u32;
+        let top = ((f32::from(toasts.origin.y) - 20.0).max(0.0) * scale) as u32;
+        let w = ((width * scale) as u32).min(image.width() - left);
+        let h = ((height * scale) as u32).min(image.height() - top);
+        let crop = image::imageops::crop_imm(&image, left, top, w, h).to_image();
+        let dir = PathBuf::from(
+            std::env::var("ARDIA_SHOTS").unwrap_or_else(|_| "/tmp/ardia-shots".into()),
+        );
+        std::fs::create_dir_all(&dir).expect("the shots folder");
+        crop.save(dir.join(format!("{name}-{n:02}.png")))
+            .expect("the png is written");
     }
 
     fn film_a_split_pane_reordered() {
@@ -1968,6 +2184,88 @@ mod mac {
         eprintln!("wrote {}", path.display());
     }
 
+    fn shoot_adaptive_dark_mode_in_site_controls() {
+        use ardia_ui::site::SitePanel;
+        use ardia_ui::site::model::SiteBlocker;
+        for (look, sites) in [
+            ("light", serde_json::json!({})),
+            ("dark", serde_json::json!({})),
+            (
+                "dark-on-for-site",
+                serde_json::json!({"news.example": true}),
+            ),
+        ] {
+            let mut tab = None;
+            let mut shot = Shot::open(|host, window| {
+                host.dispatch(Action::UpdateSettings {
+                    patch: SettingsPatch::new()
+                        .set("appearance", if look == "light" { "light" } else { "dark" })
+                        .set("adaptiveDarkModeSites", sites.clone()),
+                    from_sync: false,
+                });
+                tab = host
+                    .store()
+                    .dispatch(Action::NewTab {
+                        window: window.clone(),
+                        tab: NewTab {
+                            url: Some("https://news.example/story".into()),
+                            ..NewTab::default()
+                        },
+                    })
+                    .expect("a new tab")
+                    .tab;
+            });
+            let tab = tab.expect("the news tab");
+            shot.act(Action::UpdatePage {
+                tab: tab.clone(),
+                update: ardia_state::actions::PageUpdate {
+                    title: Some("A story".into()),
+                    ..Default::default()
+                },
+            });
+            shot.host.set_site_panel(
+                tab,
+                SitePanel {
+                    blocker: Some(SiteBlocker {
+                        enabled: true,
+                        allowed: false,
+                    }),
+                    ..SitePanel::default()
+                },
+            );
+            shot.act(Action::SetPopover {
+                window: shot.window.clone(),
+                popover: Some(ardia_state::windows::Popover::SiteControls),
+            });
+            save_around(
+                &mut shot,
+                &format!("site-adaptive-dark-{look}"),
+                &["site-controls"],
+            );
+        }
+    }
+
+    fn shoot_adaptive_dark_mode_in_appearance_settings() {
+        for dark in [false, true] {
+            let mut shot = settings_shot("en", ardia_ui::settings::rows::Pane::Appearance);
+            shot.act(Action::UpdateSettings {
+                patch: SettingsPatch::new()
+                    .set("appearance", if dark { "dark" } else { "light" })
+                    .set("adaptiveDarkMode", dark),
+                from_sync: false,
+            });
+            shot.save(
+                if dark {
+                    "settings-appearance-adaptive-dark-dark"
+                } else {
+                    "settings-appearance-adaptive-dark-light"
+                },
+                0,
+                560,
+            );
+        }
+    }
+
     fn shoot_automatic_picture_in_picture_in_site_controls() {
         use ardia_ui::site::SitePanel;
         use ardia_ui::site::model::{AUTO_PIP, SiteBlocker, SiteSettings};
@@ -2567,6 +2865,11 @@ mod mac {
                 shoot_automatic_picture_in_picture_in_site_controls,
             ),
             ("sleeping-tabs", shoot_sleeping_and_live_tabs_side_by_side),
+            (
+                "copy-url-hint",
+                shoot_the_copy_url_hint_after_copying_the_address,
+            ),
+            ("copy-url-hint-film", film_the_copy_url_hint_arriving),
             ("tab-speakers", shoot_tab_speakers),
             (
                 "share-native-picker",
@@ -2607,6 +2910,10 @@ mod mac {
                 film_folding_a_group_with_the_active_tab_outside,
             ),
             ("sidebar-close", film_the_sidebar_closing),
+            (
+                "space-switch-top-apps",
+                film_a_space_switch_between_top_apps_and_none,
+            ),
             ("hold-on-tab", film_holding_a_tab_on_another),
             (
                 "drop-under-pinned-group",
@@ -2640,6 +2947,14 @@ mod mac {
             ),
             ("sidebar-media-card", shoot_the_sidebar_media_card),
             ("bulk-sleep-menus", shoot_bulk_sleep_tab_menus),
+            (
+                "adaptive-dark-site-controls",
+                shoot_adaptive_dark_mode_in_site_controls,
+            ),
+            (
+                "adaptive-dark-settings",
+                shoot_adaptive_dark_mode_in_appearance_settings,
+            ),
         ];
         if let Ok(only) = std::env::var("ARDIA_SHOT_ONLY") {
             for &(name, film) in films {

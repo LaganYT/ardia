@@ -300,6 +300,7 @@ pub struct Bridge {
     pub(crate) link_clicks: HashMap<EngineTabId, bool>,
     pub(crate) link_waits: HashSet<EngineTabId>,
     pub(crate) adopting_offers: HashSet<EngineTabId>,
+    pub(crate) new_tab_offers: HashSet<EngineTabId>,
     pub(crate) link_peeks: HashMap<TabId, std::time::Instant>,
     pub(crate) link_keys_applied: Option<(&'static str, &'static str)>,
     pub(crate) adaptive_dark_sent: Option<crate::adaptive_dark::Plan>,
@@ -1429,6 +1430,18 @@ impl AppCoordinator {
         for link in due {
             link(self, &opened);
         }
+        if self.link_batches.lock().decided() {
+            self.effect(ShellEffect::WindowsRanOut);
+        }
+    }
+
+    pub(crate) fn hold_quit_for_undecided_links(&self) -> bool {
+        self.link_batches.lock().hold_quit()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn links_wait_on_hooks(&self) -> bool {
+        self.link_batches.lock().undecided()
     }
 
     pub fn start(&self) {
@@ -2673,6 +2686,7 @@ impl AppCoordinator {
         batch: Batch,
         front_incognito: Option<crate::links::FrontIncognito>,
     ) -> bool {
+        self.link_batches.lock().arrived();
         let state = self.store.snapshot();
         let scripted =
             state.settings.allow_javascript_from_apple_events && crate::links::runs_javascript(url);
@@ -4966,8 +4980,12 @@ impl UiHost for AppCoordinator {
     fn icon_theme_for(&self, tab_id: TabId) -> Option<IconTheme> {
         let state = self.store.snapshot();
         let tab = state.tab(tab_id.as_str())?;
-        if let Some(theme) = self.resting_icon_theme(tab) {
+        let face = ardia_ui::primitives::favicon::pinned_tile_face(tab);
+        if let Some(theme) = self.resting_icon_theme(tab, face.as_ref()) {
             return Some(theme);
+        }
+        if face.is_some() {
+            return Some(IconTheme::Default);
         }
         let cached = self.bridge.lock().icon_themes.get(&tab_id).copied();
         cached.or(tab.live.icon_theme)

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::scale::px;
+use crate::sidebar::motion_clock;
 use ardia_state::model::{EffectiveLayout, SidebarSide};
 use ardia_state::omnibox::url::resolve_input;
 use ardia_state::tabs::{FindState, Tab};
@@ -39,7 +40,7 @@ use crate::popovers::extensions::extension_popup;
 use crate::popovers::prompts::close_with_downloads;
 use crate::popovers::toast::toasts;
 use crate::primitives::text_input::{InputEvent, InputStyle, SubmitKind, TextInput};
-use crate::primitives::theme_bridge::{hsla, traffic_light_origin, tucked_traffic_lights};
+use crate::primitives::theme_bridge::{traffic_light_origin, tucked_traffic_lights};
 use crate::sidebar::model::{Sections, clearable, sections};
 use crate::sidebar::{floating_sidebar, tab_strip};
 use crate::store_link::{StoreChange, StoreLink};
@@ -112,6 +113,7 @@ pub struct SidebarResizeDrag;
 
 pub struct BrowserWindowView {
     pub(crate) host: Arc<dyn UiHost>,
+    pub(crate) asked_decorations: gpui::WindowDecorations,
     pub(crate) window_id: WindowId,
     pub(crate) state: Arc<BrowserState>,
     pub(crate) look: Look,
@@ -237,24 +239,39 @@ fn plugin_key_interceptor(
     cx: &mut Context<BrowserWindowView>,
 ) -> Subscription {
     let me = window.window_handle().window_id();
-    cx.intercept_keystrokes(move |event, window, cx| {
-        if event.is_held
-            || window.window_handle().window_id() != me
-            || !crate::keybindings::plugins::has_live_bindings(cx)
-        {
-            return;
-        }
-        let stroke = crate::keybindings::plugins::Stroke::from_keystroke(&event.keystroke);
-        if crate::keybindings::plugins::dispatch_live_in(
-            Some(me),
-            stroke,
-            crate::sidebar::motion_clock::now(),
-            crate::chrome_slots::private_window(window_id.as_str()),
-            cx,
-        ) {
-            cx.stop_propagation();
-        }
-    })
+    let intercepted = {
+        let window_id = window_id.clone();
+        cx.intercept_keystrokes(move |event, window, cx| {
+            if !event.is_held && take_plugin_key(me, &window_id, &event.keystroke, window, cx) {
+                cx.stop_propagation();
+            }
+        })
+    };
+    let before_page = cx.take_keys_before_native_views(move |event, window, cx| {
+        !event.is_held && take_plugin_key(me, &window_id, &event.keystroke, window, cx)
+    });
+    Subscription::join(intercepted, before_page)
+}
+
+fn take_plugin_key(
+    me: gpui::WindowId,
+    window_id: &WindowId,
+    keystroke: &gpui::Keystroke,
+    window: &Window,
+    cx: &mut App,
+) -> bool {
+    if window.window_handle().window_id() != me
+        || !crate::keybindings::plugins::has_live_bindings(cx)
+    {
+        return false;
+    }
+    crate::keybindings::plugins::dispatch_live_in(
+        Some(me),
+        crate::keybindings::plugins::Stroke::from_keystroke(keystroke),
+        crate::sidebar::motion_clock::now(),
+        crate::chrome_slots::private_window(window_id.as_str()),
+        cx,
+    )
 }
 
 fn recover_chrome(
@@ -274,18 +291,6 @@ fn recover_chrome(
         window.refresh();
     }
     recovered
-}
-
-fn input_style(look: &Look, surface: FieldSurface, font_size: f32) -> InputStyle {
-    let p = &look.p;
-    InputStyle {
-        text: p.command_text,
-        placeholder: p.command_placeholder,
-        caret: hsla(look.theme.caret_color(surface)),
-        selection: p.selection,
-        font_size,
-        weight: gpui::FontWeight::NORMAL,
-    }
 }
 
 fn pointer_tracker(cx: &Context<BrowserWindowView>) -> AnyElement {
@@ -514,6 +519,9 @@ impl BrowserWindowView {
         });
         let mut view = BrowserWindowView {
             host,
+            asked_decorations: crate::window::client_frame::wanted_decorations(
+                state.settings.window_buttons,
+            ),
             window_id,
             state: Arc::clone(&state),
             look,
@@ -744,7 +752,7 @@ impl BrowserWindowView {
     }
 
     fn find_style(&self) -> InputStyle {
-        input_style(
+        InputStyle::command(
             &self.look,
             FieldSurface::PopoverField,
             crate::content::find_bar::find_font(),
@@ -760,7 +768,7 @@ impl BrowserWindowView {
         } else {
             self.look.ink()
         };
-        let mut style = input_style(look, FieldSurface::Field, look.points(13.));
+        let mut style = InputStyle::command(look, FieldSurface::Field, look.points(13.));
         style.text = look.p.text;
         style
     }
@@ -1037,6 +1045,11 @@ impl BrowserWindowView {
             }
         }
         crate::scale::sync(&self.state, cx);
+        crate::window::client_frame::follow_decorations(
+            self.state.settings.window_buttons,
+            &mut self.asked_decorations,
+            window,
+        );
         self.sync_app_appearance(cx);
         let Some(browser) = self.state.window(self.window_id.as_str()).cloned() else {
             self.release(cx);
@@ -1118,11 +1131,14 @@ impl BrowserWindowView {
             crate::sidebar::hover_card::interrupt(self.window_id.as_str(), window, cx);
             crate::sidebar::strip_hover::interrupt(self.window_id.as_str(), window);
             crate::sidebar::row_look::clear_hovered(self.window_id.as_str());
-            let arc =
-                self.state.effective_layout(self.window_id.as_str()) == EffectiveLayout::ArcSidebar;
+            let layout = self.state.effective_layout(self.window_id.as_str());
+            let arc = layout == EffectiveLayout::ArcSidebar;
+            let lands_from_strip_peek = shown
+                && layout == EffectiveLayout::TopStrip
+                && crate::sidebar::tab_strip::with_peek(&self.window_id, |peek| peek.out);
             let (duration, curve) = match dock_move(
                 shown,
-                !self.reduce_motion(cx),
+                !self.reduce_motion(cx) && !lands_from_strip_peek,
                 arc,
                 self.peek.target() > 0.5,
             ) {
@@ -1274,6 +1290,7 @@ impl BrowserWindowView {
         crate::window::viewports::forget(self.gpui_window);
         crate::chrome_slots::note_private_window(self.window_id.as_str(), false);
         crate::chrome_slots::note_recoverable_window(self.gpui_window, false);
+        crate::window::chrome_look::forget(self.gpui_window);
         crate::keybindings::plugins::forget_recovery_watch(self.gpui_window);
         self.focus_watch.clear();
         self.natives.release_all(self.gpui_window, cx);
@@ -1312,7 +1329,14 @@ impl BrowserWindowView {
             .collect()
     }
 
-    fn find_bar_on(&self, chrome: &Chrome, tab: &Tab, rect: Rect, live: bool) -> AnyElement {
+    fn find_bar_on(
+        &self,
+        chrome: &Chrome,
+        tab: &Tab,
+        rect: Rect,
+        corner_plate: Option<Rect>,
+        live: bool,
+    ) -> AnyElement {
         let replace = crate::content::find_bar::ReplaceRow {
             input: &self.replace_input,
             draft: self.replace_drafts.draft(&tab.id),
@@ -1323,6 +1347,7 @@ impl BrowserWindowView {
             crate::content::find_bar::FindPane {
                 tab: &tab.id,
                 rect,
+                corner_plate,
                 input: live.then_some(&self.find_input),
             },
             &tab.live.find,
@@ -1745,7 +1770,7 @@ impl BrowserWindowView {
                     self.toast_stack.stop_leaving(id);
                 }
                 let mut hold = self.ui.toast_hold;
-                hold.press(id, by, held, ardia_state::store::now_ms());
+                hold.press(id, by, held, crate::sidebar::motion_clock::now_ms());
                 if hold != self.ui.toast_hold {
                     self.ui.toast_hold = hold;
                     self.toast_timers.remove(&id);
@@ -2129,7 +2154,7 @@ impl BrowserWindowView {
                     message,
                     ardia_state::windows::ToastKind::Undo,
                     Some("undoClearTabs"),
-                    ardia_state::store::now_ms(),
+                    crate::sidebar::motion_clock::now_ms(),
                 ),
             },
             window,
@@ -2153,7 +2178,7 @@ impl BrowserWindowView {
             REMOVED_PIN_TITLE,
             ardia_state::windows::ToastKind::Undo,
             Some(crate::popovers::toast::UNDO_CLEAR_ACTION),
-            ardia_state::store::now_ms(),
+            crate::sidebar::motion_clock::now_ms(),
         );
         toast.icon = Some("pin.slash".into());
         self.dispatch(
@@ -2185,7 +2210,7 @@ impl BrowserWindowView {
             crate::sidebar::overflow_menu::closed_duplicates_message(count),
             ardia_state::windows::ToastKind::Undo,
             Some("undoClearTabs"),
-            ardia_state::store::now_ms(),
+            crate::sidebar::motion_clock::now_ms(),
         );
         toast.icon = Some("square.on.square".to_owned());
         self.dispatch(
@@ -2441,7 +2466,7 @@ impl BrowserWindowView {
         }
         let state = self.host.store().snapshot();
         if let Some(hint) =
-            crate::popovers::toast::copy_url_hint(&state, ardia_state::store::now_ms())
+            crate::popovers::toast::copy_url_hint(&state, crate::sidebar::motion_clock::now_ms())
         {
             ardia_telemetry::counts::count("copy_url_shortcut_hints");
             self.push_toast(hint, window, cx);
@@ -3886,7 +3911,7 @@ impl BrowserWindowView {
             self.glow_end_task = None;
             return;
         };
-        let ends_at = Instant::now() + glow_left;
+        let ends_at = motion_clock::now() + glow_left;
         if self
             .glow_end_task
             .as_ref()
@@ -3917,7 +3942,7 @@ impl BrowserWindowView {
                 host.tab_native_views(tab.clone())
                     .is_some_and(|views| views.page_view.is_some())
             },
-            Instant::now(),
+            motion_clock::now(),
         );
         if self.new_tab_linger.over(active.as_ref()).is_none() {
             self.new_tab_linger_task = None;
@@ -3932,7 +3957,7 @@ impl BrowserWindowView {
                 .await;
             let _ = this.update(cx, |view, cx| {
                 let ended = ardia_telemetry::counts::counting_under(consent, || {
-                    view.new_tab_linger.expire(&lingering, Instant::now())
+                    view.new_tab_linger.expire(&lingering, motion_clock::now())
                 });
                 if ended {
                     cx.notify();
@@ -4091,9 +4116,9 @@ impl BrowserWindowView {
         let full = self.window_full_screen(window);
         self.full_screen_counts
             .note(page.as_ref(), entry_kind(takes_window, full));
-        let step = self
-            .page_full_screen
-            .step(page.as_ref(), takes_window, full, Instant::now());
+        let step =
+            self.page_full_screen
+                .step(page.as_ref(), takes_window, full, motion_clock::now());
         use crate::window::page_full_screen::Step;
         match step {
             Step::Stay => {}
@@ -4224,12 +4249,12 @@ impl BrowserWindowView {
                 let toggles = view.window_full_screen(window) != on;
                 view.set_window_full_screen(on, window, cx);
                 if on && toggles {
-                    view.cover_turns.count_window_start(Instant::now());
+                    view.cover_turns.count_window_start(motion_clock::now());
                 }
                 if toggles && !covered.is_empty() {
                     let replaced = view.covers.replace(Covers {
                         tabs: covered,
-                        since: Instant::now(),
+                        since: motion_clock::now(),
                         transitions,
                     });
                     for (tab, cover) in replaced.map(|old| old.tabs).unwrap_or_default() {
@@ -4251,7 +4276,7 @@ impl BrowserWindowView {
             return;
         };
         let transitions = self.host.window_transitions(&self.window_id);
-        if !covers.lifts(transitions, Instant::now()) {
+        if !covers.lifts(transitions, motion_clock::now()) {
             self.uncover_tick = Some(cx.spawn_in(window, async move |view, cx| {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(100))
@@ -4284,7 +4309,7 @@ impl BrowserWindowView {
         }
         let recorded = browser.is_full_screen();
         let full = self.window_full_screen(window);
-        let now = Instant::now();
+        let now = motion_clock::now();
         use crate::window::full_screen_restore::{FullScreenRestore, Turn, saved_order};
         if !cx.default_global::<FullScreenRestore>().armed() {
             let order = saved_order(&self.state);
@@ -4417,9 +4442,12 @@ impl BrowserWindowView {
             peek: self.peek.value(now),
             compact: self.state.settings.compact_toolbar,
             full_screen: self.window_full_screen(window),
+            titled_by_desktop: crate::window::caption_buttons::titled_by_desktop(window),
             page_full_screen: self.full_screen_page().is_some(),
             has_sidebar: if layout == EffectiveLayout::TopStrip {
-                self.state.sidebar_shown(id)
+                self.state
+                    .window(id)
+                    .is_some_and(|w| w.kind.shows_sidebar())
             } else {
                 self.has_sidebar()
             },
@@ -5878,6 +5906,7 @@ impl BrowserWindowView {
             sections: &sections,
             toast_focus: Some(&self.toast_focus),
         };
+        crate::window::chrome_look::note(self.gpui_window, &chrome);
         crate::sidebar::hover_card::run_pending_leave(self.window_id.as_str(), window, cx);
         let backdrop_fallback = self.backdrop.fallback(window);
         crate::sidebar::hover_card::note_painted_backdrop(
@@ -5946,6 +5975,7 @@ impl BrowserWindowView {
             window.request_animation_frame();
         }
         let find_target = self.find_target().map(|tab| tab.id.clone());
+        let find_plate = crate::window::caption_buttons::page_corner_plate(&layout);
         let finds: Vec<(Arc<Tab>, Rect, bool)> = self
             .find_panes()
             .into_iter()
@@ -6219,7 +6249,8 @@ impl BrowserWindowView {
             ardia_telemetry::counts::count("linux_wayland_page_resize_waits_gave_up");
         }
         let control_platform = crate::window::caption_buttons::platform();
-        let (maximized, full_screen) = (window.is_maximized(), window.is_fullscreen());
+        let maximized = window.is_maximized();
+        let frame = layout.window_frame.with_full_screen(window.is_fullscreen());
         let peek_controls = layout
             .peek
             .map(|rect| {
@@ -6227,7 +6258,7 @@ impl BrowserWindowView {
                     &chrome,
                     control_platform,
                     maximized,
-                    full_screen,
+                    frame,
                     [rect.x, rect.y],
                     window,
                     cx,
@@ -6239,7 +6270,7 @@ impl BrowserWindowView {
                 &chrome,
                 control_platform,
                 maximized,
-                full_screen,
+                frame,
                 [0.0, 0.0],
                 window,
                 cx,
@@ -6251,18 +6282,21 @@ impl BrowserWindowView {
             &chrome,
             control_platform,
             maximized,
-            full_screen,
+            frame,
             window,
             cx,
         );
         let strip_peek_controls = if strip_peek {
             crate::window::caption_buttons::strip_peek_window_controls(
                 &chrome,
-                tab_strip::peek_controls_first(),
+                tab_strip::peek_controls_first(frame),
                 control_platform,
                 maximized,
-                full_screen,
-                [tab_strip::PEEK_LEFT, tab_strip::PEEK_TOP],
+                frame,
+                {
+                    let rest = layout.resting_strip_peek();
+                    [rest.x, rest.y]
+                },
                 window,
                 cx,
             )
@@ -6398,9 +6432,9 @@ impl BrowserWindowView {
                 ))
             })
             .children(
-                finds
-                    .iter()
-                    .map(|(tab, rect, live)| self.find_bar_on(&chrome, tab, *rect, *live)),
+                finds.iter().map(|(tab, rect, live)| {
+                    self.find_bar_on(&chrome, tab, *rect, find_plate, *live)
+                }),
             )
             .children(
                 self.viewport_prompts(&chrome, active.as_ref(), &layout, |tab| {
@@ -6465,7 +6499,7 @@ impl BrowserWindowView {
                     .when(tab.live.find.open, |this| {
                         let live = find_target.as_ref() == Some(&tab.id);
                         let rect = Rect::new(0.0, 0.0, stage_page.w, stage_page.h);
-                        this.child(self.find_bar_on(&chrome, tab, rect, live))
+                        this.child(self.find_bar_on(&chrome, tab, rect, None, live))
                     });
                 this.child(peek_overlay(
                     &chrome,
@@ -6490,8 +6524,12 @@ impl BrowserWindowView {
             .when(strip_peek, |this| {
                 this.child(tab_strip::strip_peek(
                     &chrome.ink(),
-                    layout.width,
                     strip_peek_controls,
+                    tab_strip::StripPeekSurface {
+                        keep_active: self.holds_key_appearance(cx),
+                        painted: self.backdrop.panel_fallback(window),
+                        reduce_motion: self.reduce_motion(cx),
+                    },
                 ))
             })
             .children(corner_captions)
@@ -6652,7 +6690,8 @@ impl BrowserWindowView {
         if crate::sidebar::hover_card::has_pending_leave(self.window_id.as_str()) {
             window.request_animation_frame();
         }
-        body.into_any_element()
+        body.children(crate::window::client_frame::resize_edges(window))
+            .into_any_element()
     }
 }
 

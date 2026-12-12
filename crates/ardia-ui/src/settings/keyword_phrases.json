@@ -2,7 +2,7 @@
   "general.defaultBrowser": ["default", "set as default", "links"],
   "general.language": ["locale", "interface language", "chinese", "english", "中文"],
   "general.openAtLogin": ["startup", "launch", "login items", "boot"],
-  "general.windowsAndTabs": ["restore", "session", "reopen", "preserve tabs", "start fresh", "windows and tabs"],
+  "general.windowsAndTabs": ["restore", "session", "reopen", "preserve tabs", "start fresh", "windows and tabs", "launch", "startup", "keep tabs unloaded", "asleep", "sleeping"],
   "general.askBefore": ["quit", "confirm", "cmd q", "last window", "exit", "warn before quitting", "close window", "warn before closing a window with multiple tabs", "close tab", "warn before closing last tab in a profile", "close group", "folder", "accidentally", "warn before closing a tab group", "warn before moving tabs between profiles", "warn", "last tab", "move tab"],
   "general.engineMode": ["engine mode", "only", "just", "chromium only", "webkit only", "safari", "automatic", "always", "webkit limitations", "limitations", "not supported", "unsupported", "passkeys", "security keys", "picture in picture", "client hints", "midi", "casting", "chromecast", "chrome.debugger", "webrequest", "removeparam", "about engines", "how automatic works"],
   "general.downloadsFolder": ["download location", "save to", "path", "folder"],
@@ -134,7 +134,7 @@
   "automations.linkFallbackGroup": ["everything else", "fallback", "tab group", "group"],
   "automations.appLinks": ["external apps", "protocol handlers", "zoom links", "apps allowed to open links"],
   "plugins.official": ["official", "plugins", "built in", "first party", "ardia plugins", "install"],
-  "plugins.cli": ["official plugin", "built in plugin", "let programs control ardia", "ardia command"],
+  "plugins.cli": ["official plugin", "built in plugin", "let programs control ardia", "ardia command", "show the control pill", "control pill", "programs you let in"],
   "plugins.ai": ["official plugin", "built in plugin"],
   "plugins.plugins": ["plugin", "add-on", "addon", "install plugin", "ardia plugins"],
   "shortcuts.menuCommands": ["shortcuts", "keyboard shortcuts", "hotkeys", "keybindings", "remap", "menu shortcuts", "customize keyboard shortcuts", "mouse button", "middle click", "mouse shortcut", "side button"],
@@ -161,10 +161,7 @@
   "advanced.webKitFraudWarnings": ["safe browsing", "phishing", "malware", "fraud", "deceptive", "security", "warning", "google", "tencent", "safe browsing lists", "addresses"],
   "advanced.enginesDiffer": ["cookies", "site data", "sign in", "logged out", "separate sign-ins", "extensions", "ad blocker", "ublock", "content blocker", "passkey", "webauthn", "icloud keychain", "passwords app", "security key", "passkeys", "widevine", "streaming", "webkit limitations", "limitations", "not supported", "unsupported", "passkeys", "security keys", "picture in picture", "client hints", "midi", "casting", "chromecast", "chrome.debugger", "webrequest", "removeparam", "about engines", "how automatic works"],
   "advanced.programControl": ["control", "cli", "automation", "agent", "stop", "turn control back on", "devtools", "remote debugging", "control pill", "let the ardia command control ardia", "programs you run", "open", "read", "logins", "ardia command"],
-  "advanced.allowedPrograms": ["control", "socket", "allow", "always allow", "doorbell", "revoke", "programs", "agent", "script", "python", "cli", "permission"],
-  "advanced.programs": ["cli", "command line", "terminal", "shell", "path", "programs", "commands", "plugin programs", "try again", "relink"],
   "advanced.ardiaCommand": ["cli", "command line", "terminal", "shell", "install", "the ardia command", "devtools", "automation", "remote debugging", "let the ardia command control ardia"],
   "advanced.showCliPill": ["cli", "control pill", "is controlling", "agent", "claude code", "codex", "hide", "dismiss", "turn off", "banner", "indicator", "stop"],
-  "advanced.compactCliPill": ["cli", "control pill", "is controlling", "agent", "claude code", "codex", "hide", "smaller", "compact", "minimize", "indicator", "stop"],
   "advanced.automationRules": ["hooks", "hooks.json", "approve", "launchActions", "address bar providers", "rules"]
 }

@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use ardia_engine::{
     BrowserEngine, DownloadEvent, DownloadItem, EngineEvent, EngineProfileId, EngineTabId,
-    EngineWindowId, EventSubscription, NewBrowserKind, PromptKey, SecurityLevel, TabInfo,
+    EngineWindowId, EventSubscription, NewBrowserKind, PasswordPrompt, PasswordPromptAction,
+    PromptKey, SecurityLevel, TabInfo,
 };
 use ardia_state::actions::{Action, NewTab, PageUpdate};
 use ardia_state::downloads::{Download, DownloadState};
@@ -18,6 +19,7 @@ use parking_lot::Mutex;
 use crate::coordinator::{AppCoordinator, Owner, ShellEffect};
 use crate::favicons;
 use crate::maps::ProfileOwner;
+use crate::tab_offers::is_chromium_new_tab_page;
 use ardia_ui::UiHost;
 
 pub const SHUTDOWN_FLUSH: Duration = Duration::from_secs(2);
@@ -212,7 +214,7 @@ fn behind_if_blocked<'a>(disposition: &'a str, url: &str) -> &'a str {
     }
 }
 
-fn security_state(level: SecurityLevel) -> SecurityState {
+pub(crate) fn security_state(level: SecurityLevel) -> SecurityState {
     match level {
         SecurityLevel::Secure => SecurityState::Secure,
         SecurityLevel::Insecure | SecurityLevel::Mixed => SecurityState::Insecure,
@@ -354,7 +356,35 @@ fn drop_retired_media_reports(events: &mut Vec<crate::counted::Counted<EngineEve
     events.reverse();
 }
 
+pub const PASSWORD_PROMPTS_LEFT_TO_OTHER_MANAGERS: &str = "password_prompts_left_to_other_managers";
+
 impl AppCoordinator {
+    pub(crate) fn leave_password_prompt_to_other_manager(
+        &self,
+        tab: &TabId,
+        engine_tab: EngineTabId,
+        prompt: &PasswordPrompt,
+    ) -> bool {
+        if !prompt.asks_to_save() || self.ardia_offers_password_saving(tab) {
+            return false;
+        }
+        if let Some(engine) = self.engine()
+            && let Err(problem) = engine.resolve_shown_password_prompt(
+                engine_tab,
+                prompt,
+                PasswordPromptAction::Dismiss,
+                None,
+                None,
+            )
+        {
+            log::info!(
+                "{tab}'s save password prompt wasn't dismissed for another manager: {problem}"
+            );
+        }
+        ardia_telemetry::counts::count(PASSWORD_PROMPTS_LEFT_TO_OTHER_MANAGERS);
+        true
+    }
+
     pub(crate) fn quit_cancel_in_flight(&self) -> bool {
         self.events_ahead
             .lock()
@@ -548,7 +578,7 @@ impl AppCoordinator {
         };
         let on_new_tab = self.shows_engine_new_tab(&tab);
         match event {
-            EngineEvent::UrlChanged { url, .. } if ardia_state::tabs::is_new_tab_address(url) => {
+            EngineEvent::UrlChanged { url, .. } if is_chromium_new_tab_page(url) => {
                 self.flush_pages(batch);
                 let info = self
                     .engine()
@@ -570,14 +600,14 @@ impl AppCoordinator {
                     .engine()
                     .and_then(|engine| engine.tab_info(engine_tab).ok())
                     .unwrap_or_default();
-                if ardia_state::tabs::is_new_tab_address(&info.url) {
+                if is_chromium_new_tab_page(&info.url) {
                     self.flush_pages(batch);
                     self.arrive_on_engine_new_tab(&tab, &info);
                 }
                 false
             }
             EngineEvent::ShownTitleChanged { url, .. } => {
-                on_new_tab || ardia_state::tabs::is_new_tab_address(url)
+                on_new_tab || is_chromium_new_tab_page(url)
             }
             EngineEvent::TitleChanged { .. }
             | EngineEvent::FaviconChanged { .. }
@@ -589,7 +619,8 @@ impl AppCoordinator {
     }
 
     fn arrive_on_engine_new_tab(&self, tab: &TabId, info: &TabInfo) {
-        let fresh = !self.shows_engine_new_tab(tab)
+        let fresh = is_chromium_new_tab_page(&info.url)
+            && !self.shows_engine_new_tab(tab)
             && self
                 .store
                 .snapshot()
@@ -782,15 +813,8 @@ impl AppCoordinator {
         if let Some(update) = self.kept_behind_new_tab(&tab, event, update.clone()) {
             return update;
         }
-        if let EngineEvent::UrlChanged { url, .. } = event
-            && self.favicon_left_behind(&tab, url)
-        {
-            update.favicon = Some(None);
-            update.icon_theme = Some(None);
-            let mut bridge = self.bridge.lock();
-            bridge.icon_urls.remove(&tab);
-            bridge.favicon_pages.remove(&tab);
-            bridge.icon_themes.remove(&tab);
+        if let EngineEvent::UrlChanged { url, .. } = event {
+            self.forget_icon_left_behind(&tab, url, &mut update);
         }
         if matches!(event, EngineEvent::LoadingChanged { loading: false, .. })
             && cfg!(target_os = "macos")
@@ -976,9 +1000,18 @@ impl AppCoordinator {
                     self.touch(window);
                 }
             }
-            EngineEvent::PasswordPrompt { tab, prompt, .. } => {
-                if let Some(tab) = self.state_tab(tab) {
-                    let changed = self.bridge.lock().prompts.password(&tab, &prompt);
+            EngineEvent::PasswordPrompt {
+                tab: engine_tab,
+                prompt,
+                ..
+            } => {
+                if let Some(tab) = self.state_tab(engine_tab) {
+                    let changed =
+                        if self.leave_password_prompt_to_other_manager(&tab, engine_tab, &prompt) {
+                            self.bridge.lock().prompts.clear_password(&tab)
+                        } else {
+                            self.bridge.lock().prompts.password(&tab, &prompt)
+                        };
                     if changed {
                         self.publish_prompts(&tab);
                     }
@@ -2026,7 +2059,7 @@ impl AppCoordinator {
                 if routed {
                     return;
                 }
-                let by_page = opener.is_some();
+                let by_page = opener.is_some() && !is_chromium_new_tab_page(&info.url);
                 match self.list_engine_tab(
                     &state_window,
                     LinkSpace { profile, container },
@@ -2511,7 +2544,8 @@ impl AppCoordinator {
     ) {
         let state_tab = state_tab.clone();
         self.bind_tab(&state_tab, tab, state_window);
-        if ardia_state::tabs::is_new_tab_address(&info.url) {
+        self.forget_new_tab_offer(tab);
+        if is_chromium_new_tab_page(&info.url) {
             self.arrive_on_engine_new_tab(&state_tab, &info);
         } else {
             let mut update = PageUpdate {
@@ -2721,6 +2755,18 @@ impl AppCoordinator {
             .closing_windows
             .insert(window, crate::counted::token());
         let _ = engine.close_window(window);
+    }
+
+    pub(crate) fn forget_icon_left_behind(&self, tab: &TabId, url: &str, update: &mut PageUpdate) {
+        if !self.favicon_left_behind(tab, url) {
+            return;
+        }
+        update.favicon = Some(None);
+        update.icon_theme = Some(None);
+        let mut bridge = self.bridge.lock();
+        bridge.icon_urls.remove(tab);
+        bridge.favicon_pages.remove(tab);
+        bridge.icon_themes.remove(tab);
     }
 
     fn favicon_left_behind(&self, tab: &TabId, url: &str) -> bool {
@@ -3273,7 +3319,7 @@ impl AppCoordinator {
             if info.discarded {
                 self.mark_slept(&tab);
             }
-            let engine_new_tab = ardia_state::tabs::is_new_tab_address(&info.url);
+            let engine_new_tab = is_chromium_new_tab_page(&info.url);
             let left_new_tab = !engine_new_tab && self.bridge.lock().engine_new_tabs.remove(&tab);
             let app_page = !left_new_tab && self.internal_page_of(&tab).is_some();
             if engine_new_tab {
@@ -3293,7 +3339,14 @@ impl AppCoordinator {
                     },
                 });
             }
-            let password = engine.password_prompt(engine_tab);
+            let password = match engine.password_prompt(engine_tab) {
+                Ok(Some(prompt))
+                    if self.leave_password_prompt_to_other_manager(&tab, engine_tab, &prompt) =>
+                {
+                    Ok(None)
+                }
+                other => other,
+            };
             let autofill = engine.autofill_prompt(engine_tab);
             let changed = {
                 let mut bridge = self.bridge.lock();

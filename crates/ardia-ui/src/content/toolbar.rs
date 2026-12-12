@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use crate::primitives::a11y::Accessible;
 use crate::scale::px;
+use crate::sidebar::motion_clock;
 use ardia_state::omnibox::url::{breadcrumb_host, display_url};
 use ardia_state::settings::AddressBarButtons;
 use ardia_state::tabs::{SecurityState, Tab};
@@ -266,7 +267,7 @@ pub fn ink_for(c: &Chrome, tab: Option<&Tab>) -> ToolbarInk {
             if c.host.reader_status(&tab.id).active {
                 Some(crate::pages::reader::reader_ground(c.look.dark))
             } else {
-                tab.live.theme_color
+                ardia_state::adaptive_dark::page_tint(c.state, tab, c.look.app_dark(c.state))
             }
         })
         .filter(|color| color.a > 0.5);
@@ -1614,7 +1615,7 @@ struct Band {
 
 impl gpui::RenderOnce for Band {
     fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
-        let now = std::time::Instant::now();
+        let now = motion_clock::now();
         let clear = Hsla::transparent_black();
         let target = self.color.unwrap_or(clear);
         let state = window.use_keyed_state(self.key, cx, |_, _| Eased {
@@ -1680,7 +1681,7 @@ struct Dimmed {
 
 impl gpui::RenderOnce for Dimmed {
     fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
-        let now = std::time::Instant::now();
+        let now = motion_clock::now();
         let reduce = cx.reduce_motion();
         let target = if self.focused { 1.0 } else { DIM };
         let state = window.use_keyed_state(self.key, cx, |_, _| {

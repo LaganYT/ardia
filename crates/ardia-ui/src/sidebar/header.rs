@@ -6,7 +6,7 @@ use crate::scale::px;
 use ardia_state::windows::{Popover, WindowKind};
 use ardia_theme::layout::{lights, sidebar};
 use gpui::{
-    AnyElement, App, ClickEvent, DispatchPhase, Element, ElementId, FontWeight, GlobalElementId,
+    AnyElement, App, ClickEvent, DispatchPhase, Element, FontWeight, GlobalElementId,
     InspectorElementId, IntoElement, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ParentElement, Pixels, SharedString, Styled, TextRun, Window, div, prelude::*,
 };
@@ -132,7 +132,7 @@ fn caption_row(c: &Chrome) -> f32 {
     if c.layout.layout == ardia_state::model::EffectiveLayout::ArcSidebar {
         (c.layout.header - sidebar::HEADER).max(0.0)
     } else {
-        crate::window::layout::caption_row_height(true, c.window.is_full_screen())
+        crate::window::layout::caption_row_height(true, window_frame(c))
     }
 }
 
@@ -144,15 +144,21 @@ fn header_menu(c: &Chrome) -> bool {
     crate::window::caption_buttons::header_menu(
         c.layout,
         crate::window::caption_buttons::platform(),
-        c.window.is_full_screen(),
+        window_frame(c),
     )
+}
+
+fn window_frame(c: &Chrome) -> crate::window::caption_buttons::WindowFrame {
+    c.layout
+        .window_frame
+        .with_full_screen(c.window.is_full_screen())
 }
 
 fn dia_leading_overhang(c: &Chrome) -> f32 {
     crate::window::caption_buttons::leading_overhang(
         crate::window::caption_buttons::platform(),
         crate::window::caption_buttons::Spot::DiaSidebar,
-        c.window.is_full_screen(),
+        window_frame(c),
     )
 }
 
@@ -373,14 +379,6 @@ struct ByFit {
 impl Element for ByFit {
     type RequestLayoutState = Option<AnyElement>;
     type PrepaintState = ();
-
-    fn id(&self) -> Option<ElementId> {
-        None
-    }
-
-    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
-        None
-    }
 
     fn request_layout(
         &mut self,
@@ -715,12 +713,7 @@ fn arc_lights_hidden(c: &Chrome) -> bool {
     use crate::window::caption_buttons::{Spot, placement, platform};
     let platform = platform();
     if platform == ardia_state::shortcuts::Platform::Linux {
-        let placed = placement(
-            platform,
-            Spot::of(c.layout),
-            false,
-            c.window.is_full_screen(),
-        );
+        let placed = placement(platform, Spot::of(c.layout), false, window_frame(c));
         return placed.caption_row || placed.spot.is_empty();
     }
     c.window.is_full_screen() && !crate::sidebar::app_menu::shown_on(platform)

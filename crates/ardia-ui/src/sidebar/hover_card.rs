@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -10,7 +9,8 @@ use ardia_state::tabs::Tab;
 use ardia_theme::motion::{CubicBezier, HOVER_CARD_DELAY_MS, HOVER_CARD_FADE_MS};
 use gpui::{
     AnchoredPositionMode, AnyElement, App, Bounds, IntoElement, MouseButton, ParentElement, Pixels,
-    Point, RenderOnce, Styled, Window, anchored, canvas, deferred, div, point, prelude::*,
+    Point, RenderOnce, SharedString, Styled, Window, anchored, canvas, deferred, div, point,
+    prelude::*,
 };
 
 use crate::msg::{Emit, Msg};
@@ -18,6 +18,7 @@ use crate::primitives::glass_states::{
     GLASS_CONTROL_GROUP, GlassBacking, GlassStates, stateful_glass,
 };
 use crate::primitives::icons::{Icon, icon};
+use crate::sidebar::pinned_grid::TileInk;
 use crate::sidebar::row_look;
 use crate::window::backdrop_fallback::PanelFallback;
 use crate::window::chrome::Chrome;
@@ -101,11 +102,11 @@ pub struct CardState {
 
 pub type LeaveHook = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
 
-thread_local! {
-    static CARDS: RefCell<HashMap<String, CardState>> = RefCell::new(HashMap::new());
-    static LEAVE_HOOKS: RefCell<HashMap<String, (TabId, LeaveHook)>> = RefCell::new(HashMap::new());
-    static PENDING_LEAVES: RefCell<HashMap<String, LeaveHook>> = RefCell::new(HashMap::new());
-    static PAINTED_BACKDROPS: RefCell<HashMap<String, PanelFallback>> = RefCell::new(HashMap::new());
+crate::window::forget::window_state! {
+    static CARDS: HashMap<String, CardState>;
+    static LEAVE_HOOKS: HashMap<String, (TabId, LeaveHook)>;
+    static PENDING_LEAVES: HashMap<String, LeaveHook>;
+    static PAINTED_BACKDROPS: HashMap<String, PanelFallback>;
 }
 
 pub fn note_painted_backdrop(window: &str, painted: Option<PanelFallback>) {
@@ -124,43 +125,6 @@ pub fn note_painted_backdrop(window: &str, painted: Option<PanelFallback>) {
 
 pub(crate) fn painted_backdrop(window: &str) -> Option<PanelFallback> {
     PAINTED_BACKDROPS.with(|backdrops| backdrops.borrow().get(window).cloned())
-}
-
-pub(crate) fn forget_window(window: &str) {
-    CARDS.with(|cards| crate::window::forget::drop_window_keys(&mut cards.borrow_mut(), window));
-    LEAVE_HOOKS
-        .with(|hooks| crate::window::forget::drop_window_keys(&mut hooks.borrow_mut(), window));
-    PENDING_LEAVES
-        .with(|hooks| crate::window::forget::drop_window_keys(&mut hooks.borrow_mut(), window));
-    PAINTED_BACKDROPS.with(|backdrops| {
-        crate::window::forget::drop_window_keys(&mut backdrops.borrow_mut(), window)
-    });
-}
-
-#[cfg(test)]
-pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
-    vec![
-        (
-            "hover_card::CARDS",
-            CARDS.with(|cards| crate::window::forget::count_window_keys(&cards.borrow(), window)),
-        ),
-        (
-            "hover_card::LEAVE_HOOKS",
-            LEAVE_HOOKS
-                .with(|hooks| crate::window::forget::count_window_keys(&hooks.borrow(), window)),
-        ),
-        (
-            "hover_card::PENDING_LEAVES",
-            PENDING_LEAVES
-                .with(|hooks| crate::window::forget::count_window_keys(&hooks.borrow(), window)),
-        ),
-        (
-            "hover_card::PAINTED_BACKDROPS",
-            PAINTED_BACKDROPS.with(|backdrops| {
-                crate::window::forget::count_window_keys(&backdrops.borrow(), window)
-            }),
-        ),
-    ]
 }
 
 pub(crate) fn holds_card(window: &str, key: &TabId) -> bool {
@@ -254,7 +218,7 @@ pub fn card_origin_sized(
     }
 }
 
-fn refresh_after(
+pub(crate) fn refresh_after(
     window: &mut Window,
     cx: &mut App,
     wait: Duration,
@@ -786,24 +750,36 @@ pub fn sidebar_surface(
     frame: crate::window::layout::Rect,
     body: impl IntoElement,
 ) -> gpui::Stateful<gpui::Div> {
+    surface_in(
+        panel,
+        c.look,
+        [c.layout.width, c.layout.height],
+        frame,
+        painted_backdrop(c.window.id.as_str()),
+        body,
+    )
+}
+
+pub(crate) fn surface_in(
+    panel: gpui::Stateful<gpui::Div>,
+    look: &crate::look::Look,
+    window: [f32; 2],
+    frame: crate::window::layout::Rect,
+    painted: Option<PanelFallback>,
+    body: impl IntoElement,
+) -> gpui::Stateful<gpui::Div> {
     use crate::sidebar::peek_backdrop::{SidebarBackdrop, panel_rim, panel_shadow};
     panel
         .relative()
         .w(px(frame.w))
         .rounded(px(PANEL_RADIUS))
-        .shadow(panel_shadow(c.look))
+        .shadow(panel_shadow(look))
         .child(
-            SidebarBackdrop::new(
-                "hover-card-backdrop",
-                c.look,
-                [c.layout.width, c.layout.height],
-                frame,
-                PANEL_RADIUS,
-            )
-            .painted(painted_backdrop(c.window.id.as_str())),
+            SidebarBackdrop::new("hover-card-backdrop", look, window, frame, PANEL_RADIUS)
+                .painted(painted),
         )
         .child(body)
-        .child(panel_rim(c.look, PANEL_RADIUS))
+        .child(panel_rim(look, PANEL_RADIUS))
 }
 
 fn note_anchor(key: &str, tab: &TabId, bounds: Bounds<Pixels>) {
@@ -1132,18 +1108,22 @@ pub fn away_from_pin(tab: &Tab) -> bool {
     crate::sidebar::away_title::away_from_pin(tab)
 }
 
-fn tile_fill(tile: gpui::Stateful<gpui::Div>, c: &Chrome) -> gpui::Stateful<gpui::Div> {
+fn tile_fill(
+    tile: gpui::Stateful<gpui::Div>,
+    look: &crate::look::Look,
+    glass: bool,
+    ink: TileInk,
+) -> gpui::Stateful<gpui::Div> {
     let radius = ardia_theme::layout::sidebar::PINNED_TILE_RADIUS;
     let tile = tile.relative().rounded(px(radius)).continuous_corners();
-    if crate::sidebar::pinned_grid::tile_glass(c) {
+    if glass {
         return tile.group(GLASS_CONTROL_GROUP).child(stateful_glass(
-            c.look,
+            look,
             radius,
             GlassStates::TILE,
             GlassBacking::Native,
         ));
     }
-    let ink = crate::sidebar::pinned_grid::tile_ink(c);
     tile.bg(ink.rest)
         .when_some(ink.stroke, |tile, stroke| {
             tile.border(px(ardia_theme::layout::sidebar::PINNED_RESTING_HAIRLINE))
@@ -1151,6 +1131,73 @@ fn tile_fill(tile: gpui::Stateful<gpui::Div>, c: &Chrome) -> gpui::Stateful<gpui
         })
         .hover(move |style| style.bg(ink.hover))
         .active(move |style| style.bg(ink.pressed))
+}
+
+pub(crate) fn action_face(
+    id: impl Into<gpui::ElementId>,
+    look: &crate::look::Look,
+    glass: bool,
+    ink: TileInk,
+    glyph: impl IntoElement,
+    label: impl Into<SharedString>,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_1()
+        .min_w_0()
+        .h(px(ACTION_HEIGHT))
+        .map(|this| tile_fill(this, look, glass, ink))
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(ACTION_GAP))
+        .cursor_pointer()
+        .child(
+            div()
+                .w(px(18.))
+                .h(px(16.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(glyph),
+        )
+        .child(
+            div()
+                .text_size(px(crate::primitives::tokens::type_size::tiny()))
+                .line_height(px(crate::primitives::tokens::line_height::tiny()))
+                .relative()
+                .top(px(-CAPTION_RISE))
+                .text_color(look.p.text_secondary)
+                .whitespace_nowrap()
+                .child(label.into()),
+        )
+}
+
+pub(crate) fn action_row(actions: Vec<AnyElement>) -> gpui::Div {
+    div()
+        .w_full()
+        .mt(px(row_look::SPACE_M))
+        .flex()
+        .gap(px(ACTION_GAP))
+        .children(actions)
+}
+
+fn chrome_action_face(
+    c: &Chrome,
+    id: &'static str,
+    glyph: Icon,
+    color: gpui::Hsla,
+    label: &'static str,
+) -> gpui::Stateful<gpui::Div> {
+    action_face(
+        id,
+        c.look,
+        crate::sidebar::pinned_grid::tile_glass(c),
+        crate::sidebar::pinned_grid::tile_ink(c),
+        icon(glyph, 13., color),
+        label,
+    )
 }
 
 fn action_tile(
@@ -1163,89 +1210,41 @@ fn action_tile(
 ) -> AnyElement {
     let emit: Emit = c.emit.clone();
     let window_key = c.window.id.as_str().to_owned();
-    div()
-        .id(key)
-        .debug_selector(move || format!("hover-card-{key}"))
-        .flex_1()
-        .min_w_0()
-        .h(px(ACTION_HEIGHT))
-        .map(|this| tile_fill(this, c))
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(px(ACTION_GAP))
-        .cursor_pointer()
-        .on_click(move |_, window, cx| {
-            crate::press_telemetry::note_hover_card_press(key == "reset");
-            for msg in &msgs {
-                emit.send(msg.clone(), window, cx);
-            }
-            dismiss(&window_key, window, cx);
-        })
-        .child(
-            div()
-                .w(px(18.))
-                .h(px(16.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon(glyph, 13., if active { c.p.accent } else { c.p.icon })),
-        )
-        .child(
-            div()
-                .text_size(px(crate::primitives::tokens::type_size::tiny()))
-                .line_height(px(crate::primitives::tokens::line_height::tiny()))
-                .relative()
-                .top(px(-CAPTION_RISE))
-                .text_color(c.p.text_secondary)
-                .whitespace_nowrap()
-                .child(label),
-        )
-        .into_any_element()
+    chrome_action_face(
+        c,
+        key,
+        glyph,
+        if active { c.p.accent } else { c.p.icon },
+        label,
+    )
+    .debug_selector(move || format!("hover-card-{key}"))
+    .on_click(move |_, window, cx| {
+        crate::press_telemetry::note_hover_card_press(key == "reset");
+        for msg in &msgs {
+            emit.send(msg.clone(), window, cx);
+        }
+        dismiss(&window_key, window, cx);
+    })
+    .into_any_element()
 }
 
 fn pip_tile(c: &Chrome, tab: &ardia_state::TabId, pip: bool) -> AnyElement {
     let host = Arc::clone(c.host);
     let id = tab.clone();
     let window_key = c.window.id.as_str().to_owned();
-    div()
-        .id("pip")
-        .flex_1()
-        .min_w_0()
-        .h(px(ACTION_HEIGHT))
-        .map(|this| tile_fill(this, c))
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(px(ACTION_GAP))
-        .cursor_pointer()
-        .on_click(move |_, window, cx| {
-            crate::press_telemetry::note_hover_card_press(false);
-            host.toggle_media_pip(id.clone());
-            dismiss(&window_key, window, cx);
-        })
-        .child(
-            div()
-                .w(px(18.))
-                .h(px(16.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon(Icon::PictureInPicture, 13., c.p.icon)),
-        )
-        .child(
-            div()
-                .text_size(px(crate::primitives::tokens::type_size::tiny()))
-                .line_height(px(crate::primitives::tokens::line_height::tiny()))
-                .relative()
-                .top(px(-CAPTION_RISE))
-                .text_color(c.p.text_secondary)
-                .whitespace_nowrap()
-                .child(if pip { "Exit PiP" } else { "PiP" }),
-        )
-        .into_any_element()
+    chrome_action_face(
+        c,
+        "pip",
+        Icon::PictureInPicture,
+        c.p.icon,
+        if pip { "Exit PiP" } else { "PiP" },
+    )
+    .on_click(move |_, window, cx| {
+        crate::press_telemetry::note_hover_card_press(false);
+        host.toggle_media_pip(id.clone());
+        dismiss(&window_key, window, cx);
+    })
+    .into_any_element()
 }
 
 fn bookmark_of(c: &Chrome, tab: &Tab) -> Option<ardia_state::ids::BookmarkId> {
@@ -1347,14 +1346,7 @@ pub fn tab_card(c: &Chrome, tab: &Tab) -> AnyElement {
         c.p,
     )
     .body()
-    .child(
-        div()
-            .w_full()
-            .mt(px(row_look::SPACE_M))
-            .flex()
-            .gap(px(ACTION_GAP))
-            .children(actions(c, tab)),
-    )
+    .child(action_row(actions(c, tab)))
     .into_any_element()
 }
 

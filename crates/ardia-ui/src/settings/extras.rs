@@ -28,6 +28,7 @@ use crate::settings::data::{InstalledExtension, SettingsQuery};
 use crate::settings::panes::{POPUP_HEIGHT, menu_command};
 use crate::settings::rows::Pane;
 use crate::settings::subpages::{self, Detail};
+use crate::sidebar::motion_clock;
 
 pub const COMMAND: &str = "settings:extras:";
 pub const SETUP_CODE_HINT: &str = "Paste the code from the demo on ardia.dev to bring over the layout, look and pinned apps you picked there.";
@@ -1006,7 +1007,26 @@ pub fn plugin_page(view: &SettingsWindowView, name: &str) -> AnyElement {
         }
         top.push(tagged("plugin-programs".into(), programs));
     }
+    let control_plugin = detail.official && name == CONTROL_PLUGIN;
+    if control_plugin {
+        top.push(tagged(
+            "plugin-control-pill".into(),
+            row("plugin-control-pill", &p)
+                .title("Show the control pill")
+                .description(crate::settings::rows::CONTROL_PILL_LINE)
+                .child(crate::settings::panes::setting_toggle(view, "showCliPill")),
+        ));
+    }
     blocks.push(rows_group(&p, top));
+    if control_plugin {
+        let allowed = crate::settings::general_subpages::approval_rows(view);
+        if !allowed.is_empty() {
+            blocks.push(section(&p, crate::i18n::t("Programs you let in")));
+            let description = crate::settings::general_subpages::allowed_programs_description(view);
+            blocks.push(intro(&p, crate::i18n::tr(&description)));
+            blocks.push(rows_group(&p, allowed));
+        }
+    }
     if detail.password_manager && detail.active {
         blocks.push(section(&p, "Password manager"));
         let using = profiles_using(view, name);
@@ -1149,10 +1169,13 @@ pub struct ManagerPlugin {
 }
 
 pub fn manager_plugins(view: &SettingsWindowView) -> Vec<ManagerPlugin> {
-    view.host
-        .plugin_rows()
+    host_manager_plugins(view.host.as_ref())
+}
+
+pub fn host_manager_plugins(host: &dyn UiHost) -> Vec<ManagerPlugin> {
+    host.plugin_rows()
         .into_iter()
-        .filter_map(|row| view.host.plugin_detail(&row.name))
+        .filter_map(|row| host.plugin_detail(&row.name))
         .filter(|detail| detail.active && detail.password_manager)
         .map(|detail| ManagerPlugin {
             name: detail.name,
@@ -1235,8 +1258,25 @@ pub fn effective_choice(stored: Option<&str>, plugins: &[ManagerPlugin]) -> Stri
     }
 }
 
+pub fn effective_manager(host: &dyn UiHost, state: &BrowserState, profile: &ProfileId) -> String {
+    let plugins = host_manager_plugins(host);
+    effective_choice(stored_choice(state, profile).as_deref(), &plugins)
+}
+
+pub fn offers_password_saving(effective: &str) -> bool {
+    effective == "ardia"
+}
+
+pub fn ardia_offers_password_saving(
+    host: &dyn UiHost,
+    state: &BrowserState,
+    profile: &ProfileId,
+) -> bool {
+    offers_password_saving(&effective_manager(host, state, profile))
+}
+
 pub fn handed_over_note(effective: &str, plugins: &[ManagerPlugin]) -> Option<String> {
-    if effective == "ardia" {
+    if offers_password_saving(effective) {
         return None;
     }
     if effective == "none" {
@@ -1715,11 +1755,10 @@ pub fn pairing_rows(view: &SettingsWindowView, extension_id: &str) -> Vec<AnyEle
     }
     let button = if PLATFORM == Platform::Linux {
         let command = linux_allow_command();
-        let copied = view
-            .extras
-            .copied
-            .as_ref()
-            .is_some_and(|(text, at)| *text == command && at.elapsed() < COPIED_FOR);
+        let copied =
+            view.extras.copied.as_ref().is_some_and(|(text, at)| {
+                *text == command && motion_clock::since(*at) < COPIED_FOR
+            });
         PushButton::new(
             "pairing-copy",
             if copied { "Copied" } else { "Copy Command" },
@@ -1780,9 +1819,11 @@ pub fn run(
         "install" | "again" => install_official(view, argument.to_owned(), cx),
         "copy" => {
             cx.write_to_clipboard(ClipboardItem::new_string(argument.to_owned()));
-            view.extras.copied = Some((argument.to_owned(), Instant::now()));
+            let copied_at = motion_clock::now();
+            view.extras.copied = Some((argument.to_owned(), copied_at));
             cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(COPIED_FOR).await;
+                motion_clock::sleep_until(cx.background_executor().clone(), copied_at + COPIED_FOR)
+                    .await;
                 let _ = this.update(cx, |_, cx| cx.notify());
             })
             .detach();
@@ -2473,6 +2514,53 @@ mod tests {
             shared_choice_note(&["A".into(), "B".into(), "C".into()]).as_deref(),
             Some("Also applies to A and 2 others, which share this profile's browser data.")
         );
+    }
+
+    #[test]
+    fn settings_and_the_save_prompts_agree_on_whether_ardia_offers_to_save() {
+        let mut state = BrowserState::from_session(
+            ardia_state::persistence::session::SessionData::fresh(Default::default()),
+            1_795_000_000_000,
+        );
+        let profile = state.profile_order[0].clone();
+        let host = crate::mock::MockUiHost::new(std::sync::Arc::new(
+            ardia_state::BrowserStore::in_memory(state.clone(), ardia_state::ids::IdGen::new(1)),
+        ));
+        for official in [false, true] {
+            host.set_plugin_details(vec![PluginDetail {
+                name: "vault".into(),
+                title: "Vault".into(),
+                active: true,
+                password_manager: true,
+                official,
+                ..PluginDetail::default()
+            }]);
+            for (stored, offers) in [
+                (None, !official),
+                (Some("ardia"), true),
+                (Some("none"), false),
+                (Some("plugin:vault"), false),
+                (Some("plugin:gone"), true),
+            ] {
+                if let Some(listed) =
+                    std::sync::Arc::make_mut(&mut state.profiles).get_mut(&profile)
+                {
+                    std::sync::Arc::make_mut(listed).password_manager = stored.map(str::to_owned);
+                }
+                let effective = effective_manager(host.as_ref(), &state, &profile);
+                let plugins = host_manager_plugins(host.as_ref());
+                assert_eq!(
+                    ardia_offers_password_saving(host.as_ref(), &state, &profile),
+                    offers,
+                    "{stored:?} official={official}"
+                );
+                assert_eq!(
+                    handed_over_note(&effective, &plugins).is_none(),
+                    offers,
+                    "{stored:?} official={official}: the switch and the prompts agree"
+                );
+            }
+        }
     }
 
     #[test]

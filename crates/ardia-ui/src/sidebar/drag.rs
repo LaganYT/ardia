@@ -613,6 +613,20 @@ pub fn external_moved(
     }
 }
 
+pub fn external_left_rows(window: &str, win: &mut Window) {
+    let cleared = with_drag(window, |s| {
+        let stale = s.dragging.is_none() && s.spot.is_some();
+        if stale {
+            s.spot = None;
+            s.external_at = None;
+        }
+        stale
+    });
+    if cleared {
+        win.refresh();
+    }
+}
+
 pub fn external_live(c: &Chrome) -> bool {
     with_drag(c.window.id.as_str(), |s| s.dragging.is_none() && s.live())
 }
@@ -633,8 +647,10 @@ pub fn external_index(window: &str, tab_ids: &[TabId]) -> Option<usize> {
     }
 }
 
-thread_local! {
-    static DRAGS: RefCell<HashMap<String, DragState>> = RefCell::new(HashMap::new());
+crate::window::forget::window_state! {
+    static DRAGS: HashMap<String, DragState>;
+    static PRESSES: HashMap<String, Point<Pixels>>;
+    static WHOLE_SPLIT_PRESSES: HashMap<String, Rc<std::cell::Cell<bool>>>;
 }
 
 pub fn with_drag<R>(window: &str, f: impl FnOnce(&mut DragState) -> R) -> R {
@@ -790,7 +806,6 @@ pub fn cancel(window: &str, win: &mut Window, cx: &mut App) -> bool {
 }
 
 thread_local! {
-    static PRESSES: RefCell<HashMap<String, Point<Pixels>>> = RefCell::new(HashMap::new());
     static SERIALS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
@@ -800,41 +815,6 @@ pub fn drag_serial(window: &str) -> Option<u64> {
 
 pub fn note_press(window: &str, at: Point<Pixels>) {
     PRESSES.with(|p| p.borrow_mut().insert(window.to_owned(), at));
-}
-
-thread_local! {
-    static WHOLE_SPLIT_PRESSES: RefCell<HashMap<String, Rc<std::cell::Cell<bool>>>> =
-        RefCell::new(HashMap::new());
-}
-
-pub(crate) fn forget_window(window: &str) {
-    DRAGS.with(|drags| crate::window::forget::drop_window_keys(&mut drags.borrow_mut(), window));
-    PRESSES
-        .with(|presses| crate::window::forget::drop_window_keys(&mut presses.borrow_mut(), window));
-    WHOLE_SPLIT_PRESSES
-        .with(|presses| crate::window::forget::drop_window_keys(&mut presses.borrow_mut(), window));
-}
-
-#[cfg(test)]
-pub(crate) fn kept_for(window: &str) -> Vec<(&'static str, usize)> {
-    vec![
-        (
-            "drag::DRAGS",
-            DRAGS.with(|drags| crate::window::forget::count_window_keys(&drags.borrow(), window)),
-        ),
-        (
-            "drag::PRESSES",
-            PRESSES.with(|presses| {
-                crate::window::forget::count_window_keys(&presses.borrow(), window)
-            }),
-        ),
-        (
-            "drag::WHOLE_SPLIT_PRESSES",
-            WHOLE_SPLIT_PRESSES.with(|presses| {
-                crate::window::forget::count_window_keys(&presses.borrow(), window)
-            }),
-        ),
-    ]
 }
 
 pub fn press_picks_whole_split(window: &str) -> Rc<std::cell::Cell<bool>> {
@@ -2047,13 +2027,24 @@ pub fn items_drop(
     index: Option<usize>,
     items: &gpui::ExternalItems,
 ) -> Option<Msg> {
-    urls_drop(window, index, dropped_item_urls(items))
+    urls_drop(window, index, dropped_item_urls(items), None, true)
+}
+
+pub fn pinned_items_drop(
+    window: &ardia_state::WindowId,
+    index: Option<usize>,
+    items: &gpui::ExternalItems,
+    pin: TabPin,
+) -> Option<Msg> {
+    urls_drop(window, index, dropped_item_urls(items), Some(pin), true)
 }
 
 fn urls_drop(
     window: &ardia_state::WindowId,
     index: Option<usize>,
     urls: Vec<String>,
+    pin: Option<TabPin>,
+    background: bool,
 ) -> Option<Msg> {
     if urls.is_empty() {
         return None;
@@ -2065,8 +2056,9 @@ fn urls_drop(
                 window: window.clone(),
                 tab: ardia_state::NewTab {
                     url: Some(url),
-                    background: i > 0,
+                    background: background || i > 0,
                     index: index.map(|at| at + i),
+                    pin: pin.clone(),
                     ..ardia_state::NewTab::default()
                 },
             })
@@ -2074,12 +2066,42 @@ fn urls_drop(
     ))
 }
 
+pub fn sidebar_link_drop(
+    c: &Chrome,
+) -> impl Fn(&gpui::ExternalItems, &mut Window, &mut App) + use<> {
+    let emit = c.emit.clone();
+    let window_id = c.window.id.clone();
+    let store = c.host.store().clone();
+    move |items, window, cx| {
+        let index = store
+            .snapshot()
+            .window(window_id.as_str())
+            .map(|w| external_index(window_id.as_str(), &w.tab_ids).unwrap_or(w.tab_ids.len()));
+        if let Some(msg) = items_drop(&window_id, index, items) {
+            emit.send(msg, window, cx);
+        }
+        window.refresh();
+    }
+}
+
+pub fn tile_link_drop(c: &Chrome) -> impl Fn(&gpui::ExternalItems, &mut Window, &mut App) + use<> {
+    let emit = c.emit.clone();
+    let window_id = c.window.id.clone();
+    move |items, window, cx| {
+        external_index(window_id.as_str(), &[]);
+        if let Some(msg) = pinned_items_drop(&window_id, None, items, TabPin::TILE) {
+            emit.send(msg, window, cx);
+        }
+        window.refresh();
+    }
+}
+
 pub fn file_drop(
     window: &ardia_state::WindowId,
     index: Option<usize>,
     paths: &gpui::ExternalPaths,
 ) -> Option<Msg> {
-    urls_drop(window, index, dropped_file_urls(paths.paths()))
+    urls_drop(window, index, dropped_file_urls(paths.paths()), None, false)
 }
 
 pub fn carried_tabs(window: &str, tab: &TabId) -> Vec<TabId> {
@@ -4229,7 +4251,7 @@ impl Ghost {
         Ghost {
             window: c.window.id.as_str().to_owned(),
             title: crate::window::chrome::tab_title(tab),
-            favicon: c.favicon(tab),
+            favicon: c.tile_favicon(tab),
             p: *c.p,
             tokens: row_look::tokens_of(c),
             fill: ghost_fill(c),
@@ -5718,7 +5740,7 @@ mod tests {
                 "pre-scrolled {pre_scrolled}: a fresh approach does not get the hysteresis"
             );
         }
-        forget_window(window);
+        crate::window::forget::forget_registered(window);
     }
 
     fn top_apps_tiles() -> Vec<TabId> {
@@ -5853,7 +5875,7 @@ mod tests {
             }]
         );
         assert!(with_drag(window, |s| s.dragging.is_none()));
-        forget_window(window);
+        crate::window::forget::forget_registered(window);
     }
 
     #[gpui::test]
@@ -5911,7 +5933,7 @@ mod tests {
                 s.spot
             );
         });
-        forget_window(window);
+        crate::window::forget::forget_registered(window);
     }
 
     #[gpui::test]
@@ -5944,7 +5966,7 @@ mod tests {
             );
             assert!(matches!(s.spot, Some(DropSpot::Tile(_))));
         });
-        forget_window(window);
+        crate::window::forget::forget_registered(window);
     }
 
     #[gpui::test]
@@ -5987,7 +6009,7 @@ mod tests {
             assert!(s.tiles.is_none(), "a newer drag ignores the old paint");
             assert!(s.spot.is_none());
         });
-        forget_window(window);
+        crate::window::forget::forget_registered(window);
     }
 
     #[gpui::test]
@@ -6015,6 +6037,6 @@ mod tests {
                 "list {pre_scrolled} -> {scrolled_to}: below the fixed grid"
             );
         }
-        forget_window(window);
+        crate::window::forget::forget_registered(window);
     }
 }

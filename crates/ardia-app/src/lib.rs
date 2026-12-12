@@ -99,6 +99,8 @@ pub mod linux_page_keys;
 pub mod linux_update_kind;
 #[cfg(target_os = "linux")]
 pub mod linux_updates;
+#[cfg(test)]
+mod little_ardia_prompts_tests;
 pub mod little_handoff;
 pub mod live;
 pub mod load_focus;
@@ -123,6 +125,8 @@ pub mod native_ui;
 pub mod net;
 pub mod new_tab_links;
 pub mod new_tab_pages;
+#[cfg(target_os = "macos")]
+pub mod note_center;
 pub mod notifications;
 pub mod ntp_extras;
 pub mod onboarding_doc;
@@ -142,6 +146,8 @@ pub mod page_swipe;
 mod page_window_drag;
 pub mod page_zoom;
 pub mod password_app_pairing;
+#[cfg(test)]
+mod password_saving_tests;
 pub mod path_picker;
 pub mod peek_links;
 pub mod pin_handoff;

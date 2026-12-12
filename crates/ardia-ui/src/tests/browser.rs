@@ -932,7 +932,7 @@ fn tab_layouts_swap_and_top_strip_hides_cleanly(cx: &mut TestAppContext) {
     let cy = |cx: &mut TestAppContext| b.rect(cx, "content-card").origin.y;
     b.keys(cx, "shift-cmd-s");
     assert!(b.shown(cx, "tab-strip") && !b.shown(cx, "sidebar") && cy(cx) == px(42.));
-    b.keys(cx, "cmd-s");
+    b.hide_sidebar(cx);
     assert!(!b.shown(cx, "tab-strip") && b.lights_hidden(cx) && cy(cx) == px(9.));
 
     let b = H::open(cx);
@@ -1023,7 +1023,10 @@ fn a_calendar_alert_sits_beside_the_tile_then_in_the_page_corner_once_the_sideba
     let view = browser
         .bounds(cx, "meeting-alert-view")
         .expect("view event button");
-    assert_eq!(alert.top() - content.top(), px(8.));
+    let edge = browser
+        .bounds(cx, "caption-corner-plate")
+        .map_or(content.top(), |plate| plate.bottom());
+    assert_eq!(alert.top() - edge, px(8.));
     assert_eq!(content.right() - alert.right(), px(8.));
     assert_eq!(close.top() - alert.top(), px(8.));
     assert_eq!(alert.right() - close.right(), px(8.));
@@ -1572,6 +1575,7 @@ fn control_arrows_step_profiles_and_double_click_empty_opens_tab(cx: &mut TestAp
     let before = b.tab_count();
     let position = b.rect(cx, "sidebar-empty").center();
     let mut visual = VisualTestContext::from_window(b.handle.into(), cx);
+    visual.simulate_click(position, Modifiers::none());
     visual.simulate_event(MouseDownEvent {
         button: MouseButton::Left,
         position,

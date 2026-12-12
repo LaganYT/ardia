@@ -24,7 +24,7 @@ use futures::future::LocalBoxFuture;
 use super::page::{self, PageSpec};
 use super::site_sync::WebKitStoreBinding;
 use super::telemetry::{self, SiteMoveOutcome};
-use super::{WebKitEvent, WebKitSink};
+use super::{WebKitEvent, WebKitNavigation, WebKitSink};
 use crate::control_tabs::held_by_cli;
 use crate::coordinator::{AppCoordinator, ShellEffect};
 
@@ -296,19 +296,15 @@ impl AppCoordinator {
 
     fn webkit_spec(&self, state: &BrowserState, tab: &TabId) -> Option<PageSpec> {
         let listed = state.tab(tab.as_str())?;
-        let url = listed
-            .live
-            .navigation
-            .clone()
-            .unwrap_or_else(|| listed.url.clone());
+        let url = webkit_destination(listed).to_owned();
         let generation = page::next_generation();
         Some(PageSpec {
             tab: tab.clone(),
             profile: state.engine_profile(&listed.profile_id),
             private: listed.is_incognito(),
+            muted: webkit_silenced(state, listed),
             url,
             zoom: listed.zoom,
-            muted: listed.muted,
             inspectable: true,
             hidden_until_painted: super::retiring::hides_until_painted(
                 listed.live.peek,
@@ -523,8 +519,7 @@ impl AppCoordinator {
                     .applied_zoom
                     .insert(tab.clone(), listed.zoom);
             }
-            let silenced = ardia_state::mute::silenced(state, listed);
-            if muted != Some(silenced) {
+            if let Some(silenced) = webkit_mute_change(state, listed, muted) {
                 page::set_muted(&tab, silenced);
                 self.bridge
                     .lock()
@@ -686,6 +681,46 @@ impl AppCoordinator {
         })
     }
 
+    pub(crate) fn webkit_navigation_update(
+        &self,
+        tab: &TabId,
+        listed: &ardia_state::tabs::Tab,
+        nav: &WebKitNavigation,
+    ) -> (PageUpdate, bool) {
+        let mut update = PageUpdate {
+            title: Some(nav.title.clone()),
+            loading: Some(nav.loading),
+            can_go_back: Some(nav.can_go_back),
+            can_go_forward: Some(nav.can_go_forward),
+            theme_color: Some(
+                nav.theme_color
+                    .as_deref()
+                    .and_then(ardia_theme::RgbaColor::parse),
+            ),
+            ..PageUpdate::default()
+        };
+        let moved = !nav.url.is_empty()
+            && nav.url != listed.url
+            && !(nav.url != nav.committed_url
+                && crate::live::oauth::is_google_callback_address(&nav.url));
+        let blank = nav.url == "about:blank" && listed.url.is_empty();
+        let restored = listed.page.kind == ardia_state::model::PageKind::Idle
+            && !nav.committed_url.is_empty()
+            && nav.url == nav.committed_url;
+        if (moved || restored) && !blank {
+            update.url = Some(nav.url.clone());
+            self.forget_icon_left_behind(tab, &nav.url, &mut update);
+        }
+        if nav.title.is_empty() || blank {
+            update.title = None;
+        }
+        if !nav.loading {
+            update.progress = Some(0.0);
+        }
+        self.adjust_page_update(tab, &mut update);
+        (update, moved && !blank)
+    }
+
     pub(crate) fn on_webkit_event(&self, tab: TabId, generation: u64, event: WebKitEvent) {
         let state = self.store().snapshot();
         let listed = state.tab(tab.as_str()).cloned();
@@ -704,36 +739,7 @@ impl AppCoordinator {
         match event {
             WebKitEvent::Navigation(nav) => {
                 let previous = listed.url.clone();
-                let mut update = PageUpdate {
-                    title: Some(nav.title.clone()),
-                    loading: Some(nav.loading),
-                    can_go_back: Some(nav.can_go_back),
-                    can_go_forward: Some(nav.can_go_forward),
-                    theme_color: Some(
-                        nav.theme_color
-                            .as_deref()
-                            .and_then(ardia_theme::RgbaColor::parse),
-                    ),
-                    ..PageUpdate::default()
-                };
-                let moved = !nav.url.is_empty()
-                    && nav.url != listed.url
-                    && !(nav.url != nav.committed_url
-                        && crate::live::oauth::is_google_callback_address(&nav.url));
-                let blank = nav.url == "about:blank" && listed.url.is_empty();
-                let restored = listed.page.kind == ardia_state::model::PageKind::Idle
-                    && !nav.committed_url.is_empty()
-                    && nav.url == nav.committed_url;
-                if (moved || restored) && !blank {
-                    update.url = Some(nav.url.clone());
-                }
-                if nav.title.is_empty() || blank {
-                    update.title = None;
-                }
-                if !nav.loading {
-                    update.progress = Some(0.0);
-                }
-                self.adjust_page_update(&tab, &mut update);
+                let (update, moved) = self.webkit_navigation_update(&tab, &listed, &nav);
                 self.dispatch_quietly(Action::UpdatePage {
                     tab: tab.clone(),
                     update,
@@ -752,7 +758,7 @@ impl AppCoordinator {
                     &nav.committed_url,
                 );
                 self.note_webkit_page_settled(&tab, &nav.url, &nav.committed_url, nav.loading);
-                if moved && !blank {
+                if moved {
                     self.note_site_visit(&tab, PageEngine::Webkit, &nav.url);
                     self.note_webkit_site(&tab, &nav.url);
                     self.follow_site_choice(&tab, PageEngine::Webkit, &nav.url, &previous);
@@ -997,7 +1003,7 @@ impl AppCoordinator {
         self.mark_dirty();
     }
 
-    fn note_webkit_visit(&self, tab: &TabId, nav: &super::WebKitNavigation) {
+    fn note_webkit_visit(&self, tab: &TabId, nav: &WebKitNavigation) {
         let web = nav.url.starts_with("https://") || nav.url.starts_with("http://");
         if !web || nav.url != nav.committed_url || nav.title.is_empty() {
             return;
@@ -2499,6 +2505,56 @@ mod tests {
     use ardia_state::windows::WindowKind;
 
     #[test]
+    fn a_webkit_page_leaving_its_icons_host_drops_the_icon() {
+        let session = SessionData::fresh(LoadOptions::default());
+        let store = Arc::new(BrowserStore::in_memory(
+            BrowserState::from_session(session, 1_795_000_000_000),
+            IdGen::with_launch("w7817"),
+        ));
+        let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+        let app = AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
+        app.dispatch_quietly(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: None,
+            url: Some("https://accounts.google.com/v3/signin/identifier".into()),
+            frame: None,
+        });
+        let snap = app.store().snapshot();
+        let win = snap.window_order.last().cloned().unwrap();
+        let tab = snap.active_tab(win.as_str()).unwrap().id.clone();
+        app.favicon_for_tab(tab.clone(), Some("data:image/png;base64,AAAA".into()));
+        let listed = app.store().snapshot().tab(tab.as_str()).unwrap().clone();
+        assert!(listed.favicon.is_some());
+        let navigation = |url: &str| WebKitNavigation {
+            url: url.to_owned(),
+            committed_url: url.to_owned(),
+            title: "Page".into(),
+            loading: true,
+            ..WebKitNavigation::default()
+        };
+        let (same_host, _) = app.webkit_navigation_update(
+            &tab,
+            &listed,
+            &navigation("https://accounts.google.com/v3/signin/challenge"),
+        );
+        assert_eq!(
+            same_host.favicon, None,
+            "a move within the icon's host keeps the icon"
+        );
+        let (home, moved) = app.webkit_navigation_update(
+            &tab,
+            &listed,
+            &navigation("https://calendar.google.com/calendar/u/0/r"),
+        );
+        assert!(moved);
+        assert_eq!(
+            home.favicon,
+            Some(None),
+            "a WebKit page that leaves its icon's host drops the icon, as a Chromium page does"
+        );
+    }
+
+    #[test]
     fn private_sessions_and_engine_back_entries() {
         let session = SessionData::fresh(LoadOptions::default());
         let store = Arc::new(BrowserStore::in_memory(
@@ -2668,3 +2724,29 @@ mod tests {
         assert_eq!(key_system_of("nope"), None);
     }
 }
+
+fn webkit_destination(listed: &ardia_state::tabs::Tab) -> &str {
+    listed.live.navigation.as_deref().unwrap_or(&listed.url)
+}
+
+fn webkit_silenced(state: &BrowserState, listed: &ardia_state::tabs::Tab) -> bool {
+    ardia_state::mute::silenced_at(state, listed, webkit_destination(listed))
+}
+
+fn webkit_mute_change(
+    state: &BrowserState,
+    listed: &ardia_state::tabs::Tab,
+    applied: Option<bool>,
+) -> Option<bool> {
+    let wanted = ardia_state::mute::silenced(state, listed)
+        || listed
+            .live
+            .navigation
+            .as_deref()
+            .is_some_and(|pending| ardia_state::mute::silenced_at(state, listed, pending));
+    (applied != Some(wanted)).then_some(wanted)
+}
+
+#[cfg(test)]
+#[path = "tabs_mute_tests.rs"]
+mod mute_tests;

@@ -15,6 +15,7 @@ use crate::msg::{FindMsg, Msg, RenameTarget};
 use crate::pages::{OpenPlan, PageKind, plan_open};
 use crate::popovers::menu_items::link_text;
 use crate::settings::SettingsDestination;
+use crate::sidebar::motion_clock;
 use crate::window::browser_window::BrowserWindowView;
 
 fn is_web_page(url: &str) -> bool {
@@ -240,7 +241,7 @@ impl BrowserWindowView {
                 self.push_toast(
                     crate::popovers::toast::copied(
                         format!("Copied {} Links", refs.len()),
-                        ardia_state::store::now_ms(),
+                        crate::sidebar::motion_clock::now_ms(),
                     ),
                     window,
                     cx,
@@ -269,7 +270,7 @@ impl BrowserWindowView {
                 .toast_copied_url(tab.id.clone(), message.to_owned())
             {
                 self.push_toast(
-                    crate::popovers::toast::copied(message, ardia_state::store::now_ms()),
+                    crate::popovers::toast::copied(message, crate::sidebar::motion_clock::now_ms()),
                     window,
                     cx,
                 );
@@ -637,6 +638,15 @@ impl BrowserWindowView {
         if id == crate::sidebar::strip_modes::STRIP_LIST_COMMAND {
             ardia_telemetry::counts::count("tab_strip_list_opens_from_count");
             crate::sidebar::search_tabs::open(self, window, cx);
+            return;
+        }
+        if crate::plugins::commands::is_action(id) {
+            let private = crate::chrome_slots::private_window(self.window_id.as_str())
+                || self
+                    .state
+                    .window(self.window_id.as_str())
+                    .is_some_and(|w| w.kind == WindowKind::Incognito);
+            crate::plugins::commands::run_action(id, private, cx);
             return;
         }
         if let Some(run) = crate::omnibox::organize::run(&self.state, self.window_id.as_str(), id) {
@@ -1062,7 +1072,7 @@ impl BrowserWindowView {
                     &self.state,
                     window_id.as_str(),
                     arg == Some("backward"),
-                    std::time::Instant::now(),
+                    motion_clock::now(),
                 ) {
                     crate::sidebar::tab_switcher::Step::Activate(tab) => {
                         self.dispatch(Action::ActivateTab { tab }, window, cx)

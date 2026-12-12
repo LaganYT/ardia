@@ -3,6 +3,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::scale::px;
+use crate::sidebar::motion_clock;
 use gpui::{
     AnyElement, App, Bounds, DragMoveEvent, ElementId, Hsla, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, Pixels, RenderOnce, SharedString, Styled, Window, canvas, div,
@@ -216,7 +217,7 @@ impl Toggle {
 
 impl RenderOnce for Toggle {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let now = Instant::now();
+        let now = motion_clock::now();
         let on = self.on;
         let look = self.look;
         let m = look.metrics();
@@ -249,7 +250,7 @@ impl RenderOnce for Toggle {
                 this.on_click(move |_, window, cx| {
                     cx.stop_propagation();
                     let next = state.update(cx, |motion, cx| {
-                        let next = motion.press(Instant::now(), asks_first);
+                        let next = motion.press(motion_clock::now(), asks_first);
                         cx.notify();
                         next
                     });
@@ -606,7 +607,7 @@ impl Segmented {
 impl RenderOnce for Segmented {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         use segmented_metrics as seg;
-        let now = Instant::now();
+        let now = motion_clock::now();
         let reduce = cx.reduce_motion();
         let p = self.p;
         let selected = self.selected;
@@ -1011,7 +1012,7 @@ fn ring_check(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let now = Instant::now();
+    let now = motion_clock::now();
     let (side, glyph) = size.ring();
     let state = window.use_keyed_state(
         ElementId::NamedChild(std::sync::Arc::new(id), "ring".into()),
@@ -1247,7 +1248,7 @@ impl RenderOnce for Swatch {
                         .children(self.children),
                 );
         }
-        let now = Instant::now();
+        let now = motion_clock::now();
         let selected = self.selected;
         let state = window.use_keyed_state(self.id, cx, |_, _| SwatchMotion {
             selected,
@@ -1328,6 +1329,7 @@ pub struct PopUp {
     disabled: bool,
     native: bool,
     label: Option<SharedString>,
+    widest_of: Vec<SharedString>,
     p: Palette,
     on_click: Option<ClickHandler>,
 }
@@ -1345,9 +1347,15 @@ impl PopUp {
             disabled: false,
             native: false,
             label: None,
+            widest_of: Vec::new(),
             p: *p,
             on_click: None,
         }
+    }
+
+    pub fn widest_of(mut self, choices: Vec<SharedString>) -> Self {
+        self.widest_of = choices;
+        self
     }
 
     pub fn min_width(mut self, min_width: f32) -> Self {
@@ -1414,7 +1422,9 @@ impl RenderOnce for PopUp {
             .when_some(self.on_click.filter(|_| enabled), |this, handler| {
                 this.on_click(move |event, window, cx| handler(event, window, cx))
             });
+        let fitted = plain_width_of_widest(&self.widest_of, window);
         base.max_w(px(m::PLAIN_MAX_WIDTH))
+            .when_some(fitted, |this, width| this.min_w(px(width)))
             .pl(px(space::S))
             .pr(px(space::XXS))
             .justify_end()
@@ -1435,6 +1445,37 @@ impl RenderOnce for PopUp {
             })
             .into_any_element()
     }
+}
+
+fn plain_width_of_widest(choices: &[SharedString], window: &mut Window) -> Option<f32> {
+    use pop_up_metrics as m;
+    if choices.is_empty() {
+        return None;
+    }
+    let font = window.text_style().font();
+    let widest = choices
+        .iter()
+        .map(|choice| {
+            let run = gpui::TextRun {
+                len: choice.len(),
+                font: font.clone(),
+                color: gpui::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let shaped = window.text_system().shape_line(
+                choice.clone(),
+                px(type_size::body()),
+                std::slice::from_ref(&run),
+                None,
+            );
+            crate::scale::points(shaped.width).ceil()
+        })
+        .reduce(f32::max)?;
+    Some(
+        (widest + space::S + space::XS + m::PLAIN_GLYPH_BOX.0 + space::XXS).min(m::PLAIN_MAX_WIDTH),
+    )
 }
 
 impl PopUp {

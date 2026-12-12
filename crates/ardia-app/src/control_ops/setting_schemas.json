@@ -27,6 +27,15 @@
   "synced": false
  },
  {
+  "key": "restoreTabsUnloaded",
+  "schema": {
+   "type": "boolean"
+  },
+  "default": false,
+  "writable": true,
+  "synced": false
+ },
+ {
   "key": "separateDownloadFolders",
   "schema": {
    "type": "boolean"
@@ -1130,15 +1139,6 @@
   "default": true,
   "writable": false,
   "why": "showCliPill is set with nothing: the ardia command can't hide its own control pill",
-  "synced": true
- },
- {
-  "key": "compactCliPill",
-  "schema": {
-   "type": "boolean"
-  },
-  "default": false,
-  "writable": true,
   "synced": true
  },
  {

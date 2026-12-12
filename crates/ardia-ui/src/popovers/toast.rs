@@ -530,13 +530,11 @@ impl ToastTimers {
         let Some(toast) = toasts.iter().find(|toast| toast.id == id) else {
             return;
         };
-        let armed = self.armed.remove(&id);
+        self.armed.remove(&id);
         let deadline = hold.deadline(&stack.as_shown(toast));
         let now = motion_clock::now_ms();
         let deadline = match deadline {
-            Some(deadline) if deadline <= now || armed.is_some_and(|armed| deadline <= armed) => {
-                deadline
-            }
+            Some(deadline) if deadline <= now => deadline,
             _ => {
                 stack.stop_leaving(id);
                 self.schedule(state, host, &window, &toasts, hold, stack, on_deadline, cx);
@@ -552,13 +550,24 @@ impl ToastTimers {
         }
         stack.start_leaving(toast, deadline, now);
         self.armed.insert(id, deadline);
-        let leave = Duration::from_millis(toast_motion::LEAVE_MS as u64);
+        self.arm_leave(window, id, toast_motion::LEAVE_MS, on_left, cx);
+        cx.notify();
+    }
+
+    fn arm_leave<V: 'static>(
+        &mut self,
+        window: ardia_state::WindowId,
+        id: u64,
+        after_ms: i64,
+        on_left: fn(&mut V, ardia_state::WindowId, u64, &mut gpui::Context<V>),
+        cx: &mut gpui::Context<V>,
+    ) {
+        let leave = Duration::from_millis(after_ms.max(0) as u64);
         let task = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(leave).await;
             let _ = this.update(cx, |view, cx| on_left(view, window, id, cx));
         });
         self.timers.insert(id, task);
-        cx.notify();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -571,6 +580,7 @@ impl ToastTimers {
         hold: &mut ToastHold,
         stack: &mut ToastStack,
         on_deadline: fn(&mut V, ardia_state::WindowId, u64, &mut gpui::Context<V>),
+        on_left: fn(&mut V, ardia_state::WindowId, u64, &mut gpui::Context<V>),
         cx: &mut gpui::Context<V>,
     ) {
         self.timers.remove(&id);
@@ -583,7 +593,12 @@ impl ToastTimers {
         let Some(toast) = toasts.iter().find(|toast| toast.id == id) else {
             return;
         };
-        if stack.leave_still_due(toast, hold) {
+        if let Some(started) = stack.leave_start_for(toast, hold) {
+            let left = started + toast_motion::LEAVE_MS - motion_clock::now_ms();
+            if left > 0 {
+                self.arm_leave(window, id, left, on_left, cx);
+                return;
+            }
             host.dispatch(ardia_state::Action::DismissToast { window, id });
         } else {
             stack.stop_leaving(id);
@@ -1319,6 +1334,31 @@ impl ToastStack {
     }
 }
 
+pub fn stack_top(
+    layout: &crate::window::layout::ChromeLayout,
+    page: Rect,
+    shown: &[&Toast],
+) -> f32 {
+    let widest = shown
+        .iter()
+        .map(|toast| crate::primitives::sheets::toast_width(Some(page.w), has_two_buttons(toast)))
+        .fold(0.0, f32::max);
+    let edge = crate::window::caption_buttons::page_top_clear_of_corner(
+        layout,
+        page.x + (page.w - widest) / 2.0,
+        widest,
+        page.y,
+    );
+    let gap = if edge > page.y {
+        panel::POPOVER_MARGIN
+            .max(toast_motion::ARRIVE_DROP)
+            .max(toast_motion::LEAVE_RISE)
+    } else {
+        panel::POPOVER_MARGIN
+    };
+    edge + gap
+}
+
 pub fn toasts(c: &Chrome, page: Rect, stack: &ToastStack) -> Option<AnyElement> {
     let shown: Vec<&Toast> = shown_toasts(c.state, c.window).collect();
     if shown.is_empty() {
@@ -1328,6 +1368,7 @@ pub fn toasts(c: &Chrome, page: Rect, stack: &ToastStack) -> Option<AnyElement> 
     let still = motion_clock::still();
     let now = motion_clock::now();
     let now_ms = stack.frame_ms();
+    let top = stack_top(c.layout, page, &shown);
     Some(
         div()
             .id("toasts")
@@ -1335,7 +1376,7 @@ pub fn toasts(c: &Chrome, page: Rect, stack: &ToastStack) -> Option<AnyElement> 
             .absolute()
             .left(px(page.x))
             .w(px(page.w))
-            .top(px(page.y + panel::POPOVER_MARGIN))
+            .top(px(top))
             .flex()
             .flex_col()
             .items_center()

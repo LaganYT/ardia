@@ -170,10 +170,14 @@ impl Manager {
     }
 
     pub fn uninstall(&self, id: &str) -> Result<(), String> {
+        let _serial = self.lifecycle.lock();
+        self.uninstall_locked(id)
+    }
+
+    pub(super) fn uninstall_locked(&self, id: &str) -> Result<(), String> {
         if !valid_id(id) {
             return Err(format!("{id:?} isn't a plugin id"));
         }
-        let _serial = self.lifecycle.lock();
         self.disable_locked(id);
         self.unlink_programs(id, true);
         let installed = self.roots()[0].0.join(id);
@@ -263,10 +267,43 @@ impl Manager {
         let Some(ctx) = host::id_of_owner(owner).and_then(|id| self.running(id)) else {
             return false;
         };
+        self.deliver(&ctx, command)
+    }
+
+    pub fn deliver(&self, ctx: &PluginCtx, command: &str) -> bool {
+        if self.commands_paused() {
+            return false;
+        }
         let payload = json!({ "command": command });
         let shortcut = ctx.emit(host::shortcuts::MODULE, host::shortcuts::FIRED, &payload);
         let chrome = ctx.emit(host::chrome::MODULE, host::chrome::COMMAND, &payload);
         shortcut || chrome
+    }
+
+    pub fn declared_commands(&self) -> Vec<super::super::commands::Declared> {
+        self.plugins
+            .lock()
+            .values()
+            .filter_map(|entry| entry.running.as_ref())
+            .flat_map(|running| super::super::commands::listed(&running.ctx.manifest))
+            .collect()
+    }
+
+    pub fn resolve_declared(&self, target: &str) -> super::super::commands::Resolved {
+        super::super::commands::resolve(&self.declared_commands(), target)
+    }
+
+    pub fn run_declared(
+        &self,
+        ctx: &PluginCtx,
+        found: &super::super::commands::Declared,
+    ) -> Result<(), String> {
+        if self.deliver(ctx, &found.command) {
+            ardia_telemetry::counts::count("plugin_commands_run_from_control");
+            Ok(())
+        } else {
+            Err(format!("{} didn't take {}.", found.plugin, found.command))
+        }
     }
 
     pub fn set_theme(&self, palette: ThemePalette, dark: bool) -> bool {
@@ -386,6 +423,17 @@ impl Manager {
                 }),
                 None,
             ));
+        }
+        let commands = super::super::commands::listed(manifest);
+        if !commands.is_empty() {
+            self.ui.send(UiOp::Commands {
+                owner: owner.clone(),
+                commands: commands
+                    .into_iter()
+                    .map(|declared| (declared.command, declared.title))
+                    .collect(),
+                live: live.clone(),
+            });
         }
         for shortcut in &manifest.shortcuts {
             self.ui.send(UiOp::Bind(

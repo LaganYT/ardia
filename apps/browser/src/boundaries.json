@@ -1748,13 +1748,14 @@
     {
       "id": "rust-external-drop:ardia-ui/src/sidebar/drag.rs",
       "source": "other-app",
-      "guard": "Drops on the sidebar: file_drop, items_drop and pinned_items_drop (reached from sidebar_link_drop and tile_link_drop) turn files into file:// URLs with file_url (absolute paths only, percent-encoded) and links into http(s) URLs with is_web_drop, at most MAX_DROPPED_TABS, and open them as tabs",
+      "guard": "Drops on the sidebar: file_drop, items_drop and pinned_items_drop (reached from sidebar_link_drop and tile_link_drop) turn files into file:// URLs with file_url (absolute paths only, percent-encoded) and links into http(s) URLs with is_web_drop, read the drag's plain text only when it carries no link, drop repeats with distinct_urls, at most MAX_DROPPED_TABS, and open them as tabs",
       "checks": [
         "crates/ardia-ui/src/sidebar/drag.rs#pub fn dropped_file_urls",
         "crates/ardia-ui/src/sidebar/drag.rs#fn is_web_drop",
+        "crates/ardia-ui/src/sidebar/drag.rs#pub fn distinct_urls",
         "crates/ardia-ui/src/window/page_overlays.rs#pub fn file_url"
       ],
-      "count": 8
+      "count": 11
     },
     {
       "id": "rust-external-drop:ardia-ui/src/sidebar/mod.rs",
@@ -2784,8 +2785,8 @@
       "source": "import",
       "guard": "GPUI Chromium import on Linux and Windows: Local State is read as a regular file of at most 16 MiB, its os_crypt.encrypted_key must be base64 starting with DPAPI and unseal for this user to exactly 32 bytes; v10 values on Windows open only through AES-256-GCM with a 12-byte nonce and a matching tag, v20 (app-bound) and unknown prefixes are refused, Linux v10 tries Chromium's built-in and empty keys then the keyring key and v11 only the keyring key, both as AES-128-CBC with PKCS#7 checked; a cookie's host digest must match, and keyring answers over 256 KiB are refused",
       "checks": [
-        "crates/ardia-app/src/import_readers/chromium_secrets.rs#pub fn encrypted_key_in",
-        "crates/ardia-app/src/import_readers/chromium_secrets.rs#pub fn decrypt_bytes",
+        "crates/ardia-import-readers/src/chromium_secrets.rs#pub fn encrypted_key_in",
+        "crates/ardia-import-readers/src/chromium_secrets.rs#pub fn decrypt_bytes",
         "crates/ardia-app/src/os_secrets/secret_service.rs#pub const MAX_SECRET_BYTES"
       ],
       "detected": false

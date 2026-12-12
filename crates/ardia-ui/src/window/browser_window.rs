@@ -21,7 +21,7 @@ use gpui::{
 };
 
 use crate::chrome_slots::{Portal, SlotId};
-use crate::content::find_bar::find_bar;
+use crate::content::find_bar::{find_bar, fit_split_finds};
 use crate::content::peek_overlay::peek_overlay;
 use crate::content::split_view::{pane_rects, resized, split_view};
 use crate::content::toolbar::{is_new_tab_page, shows_extension_new_tab_page};
@@ -173,7 +173,7 @@ pub struct BrowserWindowView {
     sidebar_state: Option<(Arc<BrowserState>, Rc<Sections>)>,
     applied_revision: u64,
     gpui_window: gpui::WindowId,
-    focus_watch: HashMap<usize, Subscription>,
+    focus_watch: HashMap<TabId, (gpui::NativeViewId, Subscription)>,
     mounted_viewports: Vec<TabId>,
     stock_attached: Vec<TabId>,
     focused_viewport: Option<(TabId, Option<TabId>)>,
@@ -184,7 +184,7 @@ pub struct BrowserWindowView {
     last_bar: Option<CommandBarState>,
     fresh_tab: Option<crate::window::fresh_tab::FreshTab>,
     find_tab: Option<TabId>,
-    replace_drafts: crate::content::find_bar::ReplaceDrafts,
+    find_memory: crate::content::find_bar::FindMemory,
     synced: Option<(
         Arc<ardia_state::settings::Settings>,
         Arc<Vec<ProfileId>>,
@@ -595,7 +595,7 @@ impl BrowserWindowView {
             last_bar: None,
             fresh_tab: None,
             find_tab: None,
-            replace_drafts: Default::default(),
+            find_memory: Default::default(),
             page_full_screen: Default::default(),
             full_screen_counts: Default::default(),
             peek_focus: None,
@@ -1223,13 +1223,7 @@ impl BrowserWindowView {
         self.drop_switch_hold_that_lost_its_outgoing(cx);
         self.warmed_pages
             .retain(|tab, _| state.tab(tab.as_str()).is_some_and(|t| t.window_id == own));
-        let attached: Vec<usize> = self
-            .natives
-            .attached()
-            .map(|(_, pointer)| pointer)
-            .collect();
-        self.focus_watch
-            .retain(|pointer, _| attached.contains(pointer));
+        self.forget_page_watches_without_a_view();
         self.sync_shortcuts(cx);
         self.schedule_toasts(&browser.chrome.toasts, cx);
         if let Some(rename) = &self.ui.rename {
@@ -1339,23 +1333,23 @@ impl BrowserWindowView {
     ) -> AnyElement {
         let replace = crate::content::find_bar::ReplaceRow {
             input: &self.replace_input,
-            draft: self.replace_drafts.draft(&tab.id),
+            draft: self.find_memory.draft(&tab.id),
             note: self.host.replace_note(&tab.id),
         };
         find_bar(
             chrome,
-            crate::content::find_bar::FindPane {
-                tab: &tab.id,
+            self.find_memory.pane(
+                &tab.id,
                 rect,
                 corner_plate,
-                input: live.then_some(&self.find_input),
-            },
+                live.then_some(&self.find_input),
+            ),
             &tab.live.find,
             Some(replace),
         )
     }
 
-    fn sync_replace_drafts(&mut self, cx: &mut Context<Self>) {
+    fn sync_find(&mut self, cx: &mut Context<Self>) {
         let shown: Vec<TabId> = self
             .find_panes()
             .into_iter()
@@ -1367,14 +1361,10 @@ impl BrowserWindowView {
             .map(|tab| tab.id.clone())
             .filter(|tab| shown.contains(tab));
         let text = self.replace_input.read(cx).text().to_owned();
-        if let Some(next) = self.replace_drafts.sync(&text, live.as_ref(), &shown) {
+        if let Some(next) = self.find_memory.sync(&self.state, &text, live, &shown) {
             self.replace_input
                 .update(cx, |input, cx| input.set_text(next, false, cx));
         }
-    }
-
-    fn sync_find(&mut self, cx: &mut Context<Self>) {
-        self.sync_replace_drafts(cx);
         let Some(active) = self.find_target() else {
             return;
         };
@@ -2654,6 +2644,7 @@ impl BrowserWindowView {
                     window,
                     cx,
                 );
+                self.find_memory.reveal_query(&tab);
                 if !query.is_empty() {
                     self.find_tab = Some(tab.clone());
                     self.host.send(HostCommand::FindInPage {
@@ -3371,27 +3362,40 @@ impl BrowserWindowView {
     fn watch_page_focus(
         &mut self,
         tab: &TabId,
-        handle: ardia_engine::NativeViewHandle,
         view: &NativeView,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let std::collections::hash_map::Entry::Vacant(slot) =
-            self.focus_watch.entry(handle.as_ptr() as usize)
-        else {
+        let id = view.id();
+        if self
+            .focus_watch
+            .get(tab)
+            .is_some_and(|(watched, _)| *watched == id)
+        {
             return;
-        };
+        }
         let focus = view.focus_handle(cx);
         let focused = tab.clone();
         let blurred = tab.clone();
-        slot.insert(gpui::Subscription::join(
-            cx.on_focus(&focus, window, move |view, window, cx| {
-                view.pane_focused(focused.clone(), window, cx)
-            }),
-            cx.on_blur(&focus, window, move |view, _, _| {
-                view.viewport_blurred(&blurred)
-            }),
-        ));
+        self.focus_watch.insert(
+            tab.clone(),
+            (
+                id,
+                gpui::Subscription::join(
+                    cx.on_focus(&focus, window, move |view, window, cx| {
+                        view.pane_focused(focused.clone(), window, cx)
+                    }),
+                    cx.on_blur(&focus, window, move |view, _, _| {
+                        view.viewport_blurred(&blurred)
+                    }),
+                ),
+            ),
+        );
+    }
+
+    fn forget_page_watches_without_a_view(&mut self) {
+        let attached: Vec<&TabId> = self.natives.attached().collect();
+        self.focus_watch.retain(|tab, _| attached.contains(&tab));
     }
 
     fn viewport_blurred(&mut self, tab: &TabId) {
@@ -4750,9 +4754,6 @@ impl BrowserWindowView {
                 |tab| stock.contains_key(tab) || frame.mounted.iter().any(|(kept, _)| kept == tab),
                 cx,
             );
-            for pointer in &detached {
-                self.focus_watch.remove(pointer);
-            }
             if !detached.is_empty() {
                 ardia_telemetry::counts::add("tab_viewports_detached", detached.len() as u64);
             }
@@ -4763,12 +4764,11 @@ impl BrowserWindowView {
                 .filter(|tab| !stock.contains_key(tab))
                 .collect();
             if !gone.is_empty() {
-                for pointer in self.natives.retain(me, |tab| !gone.contains(tab), cx) {
-                    self.focus_watch.remove(&pointer);
-                }
+                self.natives.retain(me, |tab| !gone.contains(tab), cx);
                 ardia_telemetry::counts::add("tab_viewports_detached", gone.len() as u64);
             }
         }
+        self.forget_page_watches_without_a_view();
         let mounted: Vec<TabId> = frame.mounted.iter().map(|(tab, _)| tab.clone()).collect();
         if self
             .focused_viewport
@@ -4860,9 +4860,7 @@ impl BrowserWindowView {
                 }
                 _ => self.natives.round(&tab, false, shape, window, cx),
             }
-            if let Some(handle) = handle {
-                self.watch_page_focus(&tab, handle, &view, window, cx);
-            }
+            self.watch_page_focus(&tab, &view, window, cx);
             views.insert(tab, view);
         }
         crate::window::viewports::publish(me, views);
@@ -4873,8 +4871,18 @@ impl BrowserWindowView {
         crate::window::viewports::report(self.gpui_window)
     }
 
-    pub fn watches_page_focus(&self, handle: ardia_engine::NativeViewHandle) -> bool {
-        self.focus_watch.contains_key(&(handle.as_ptr() as usize))
+    pub fn keeps_a_page_focus_watch(&self, tab: &TabId) -> bool {
+        self.focus_watch.contains_key(tab)
+    }
+
+    pub fn watches_page_focus(&self, tab: &TabId, cx: &App) -> bool {
+        self.natives
+            .view_of(tab, self.gpui_window, cx)
+            .is_some_and(|view| {
+                self.focus_watch
+                    .get(tab)
+                    .is_some_and(|(watched, _)| *watched == view.id())
+            })
     }
 
     fn attach_natives(
@@ -4887,9 +4895,8 @@ impl BrowserWindowView {
         cx: &mut Context<Self>,
     ) -> HashMap<TabId, (Option<NativeView>, Option<NativeView>)> {
         let page_had_focus = self.natives.page_holds_focus(window, cx);
-        for pointer in self.natives.release_retired(self.gpui_window, cx) {
-            self.focus_watch.remove(&pointer);
-        }
+        self.natives.release_retired(self.gpui_window, cx);
+        self.forget_page_watches_without_a_view();
         self.drop_switch_hold_that_lost_its_outgoing(cx);
         let held = self.settle_switch_hold(window);
         let mut out = HashMap::new();
@@ -4926,8 +4933,8 @@ impl BrowserWindowView {
             if let Some(view) = &page {
                 view.set_scales_by_layer(tab.live.peek);
             }
-            if let (Some(view), Some(handle)) = (&page, handle) {
-                self.watch_page_focus(&tab.id, handle, view, window, cx);
+            if let Some(view) = &page {
+                self.watch_page_focus(&tab.id, view, window, cx);
             }
             let is_peek = tab.live.peek && !tab.live.fullscreen;
             let is_split = self.state.split_of(tab.id.as_str()).is_some();
@@ -5999,7 +6006,7 @@ impl BrowserWindowView {
         }
         let find_target = self.find_target().map(|tab| tab.id.clone());
         let find_plate = crate::window::caption_buttons::page_corner_plate(&layout);
-        let finds: Vec<(Arc<Tab>, Rect, bool)> = self
+        let mut finds: Vec<(Arc<Tab>, Rect, bool)> = self
             .find_panes()
             .into_iter()
             .filter_map(|tab| {
@@ -6018,6 +6025,7 @@ impl BrowserWindowView {
                 Some((tab, rect, live))
             })
             .collect();
+        fit_split_finds(page, stock_shown, &mut finds);
         let active_downloads = state
             .downloads
             .items()

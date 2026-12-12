@@ -1743,16 +1743,20 @@ impl UiHost for MockUiHost {
     fn screen_share_command(&self, command: crate::host::ScreenShareCommand) {
         use crate::host::ScreenShareCommand;
         match command {
-            ScreenShareCommand::AnswerRequest { tab, source, audio } => {
+            ScreenShareCommand::AnswerRequest {
+                tab, source, audio, ..
+            } => {
                 self.display.lock().remove(&tab);
                 self.record(HostCall::AnswerDisplay { tab, source, audio });
             }
-            ScreenShareCommand::ShareTabWith { tab, shared, audio } => {
+            ScreenShareCommand::ShareTabWith {
+                tab, shared, audio, ..
+            } => {
                 self.display.lock().remove(&tab);
                 self.record(HostCall::ShareTabWith { tab, shared, audio });
             }
             ScreenShareCommand::RequestRecording
-            | ScreenShareCommand::StopSharing(_)
+            | ScreenShareCommand::StopSharing { .. }
             | ScreenShareCommand::ShareInstead { .. } => {}
             ScreenShareCommand::DismissBar { tab, .. } => {
                 if let Some((_, share)) = self.shares.lock().get_mut(&tab) {

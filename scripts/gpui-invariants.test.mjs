@@ -754,6 +754,51 @@ test("hard-coded white surfaces are caught however they reach the paint call", (
   assert.deepEqual(unthemedSurfaces("mod settings {\n    fn sheet() -> Div { div().bg(gpui::white()) }\n}\nmod ntp {\n    fn card() -> Div { div().rounded(px(6.)).bg(gpui::white()) }\n}"), [2, 5]);
 });
 
+function divChains(code) {
+  return [...code.matchAll(/\bdiv\(\)/g)].map((match) => {
+    const calls = [];
+    for (let at = match.index + match[0].length; ;) {
+      const call = /^\s*\.\s*([A-Za-z_]\w*)\s*\(/.exec(code.slice(at));
+      if (!call) break;
+      let end = at + call[0].length;
+      for (let depth = 1; end < code.length && depth; end++) {
+        if (code[end] === "(") depth++;
+        else if (code[end] === ")") depth--;
+      }
+      calls.push({ name: call[1], args: code.slice(at + call[0].length, end - 1) });
+      at = end;
+    }
+    return { at: match.index, calls };
+  });
+}
+
+function squareHoverOverlays(source) {
+  const code = blankLiterals(production(source));
+  return divChains(code).filter(({ calls }) => {
+    const names = new Set(calls.map(({ name }) => name));
+    const covers = names.has("absolute") && ["inset_0", "size", "size_full"].some((name) => names.has(name));
+    const lit = calls.some(({ name, args }) => ["hover", "group_hover"].includes(name) && /\bbg\s*\(/.test(args))
+      || (names.has("group_hover") && names.has("bg"));
+    return covers && lit && ![...names].some((name) => name.startsWith("rounded"));
+  }).map(({ at }) => code.slice(0, at).split("\n").length);
+}
+
+test("hover overlays that cover a tile round their corners with it", () => {
+  const found = rust(ui).flatMap((path) => squareHoverOverlays(read(path)).map((line) => `${path}:${line}`));
+  assert.deepEqual(found, [], "GPUI's overflow_hidden clips to a rectangle, so a hover scrim or fill over a rounded tile needs its own .rounded(...) to keep the tile's corners");
+});
+
+test("the hover overlay corner rule rejects the square scrim it targets", () => {
+  const scrim = "div()\n    .absolute()\n    .left_0()\n    .top_0()\n    .size(px(ART))\n    .bg(rgba(ART_HOVER_SCRIM))\n    .opacity(0.0)\n    .group_hover(group, |s| s.opacity(1.0))";
+  assert.deepEqual(squareHoverOverlays(scrim), [1]);
+  assert.deepEqual(squareHoverOverlays(scrim.replace(".bg(", ".rounded(px(radius::tile()))\n    .bg(")), []);
+  assert.deepEqual(squareHoverOverlays("let x = 1;\ndiv().absolute().inset_0().hover(|s| s.bg(p.toolbar_hover))"), [2]);
+  assert.deepEqual(squareHoverOverlays("div().absolute().inset_0().rounded_full().hover(|s| s.bg(p.toolbar_hover))"), []);
+  assert.deepEqual(squareHoverOverlays("div().absolute().top_0().bottom_0().w(px(2.0)).hover(|s| s.bg(p.divider))"), []);
+  assert.deepEqual(squareHoverOverlays("div().absolute().inset_0().bg(p.panel)"), []);
+  assert.deepEqual(squareHoverOverlays("#[cfg(test)]\nmod tests {\n    fn t() { div().absolute().inset_0().hover(|s| s.bg(p.row)); }\n}"), []);
+});
+
 function functionBody(code, name) {
   const start = new RegExp(`\\bfn ${name}\\b`).exec(code);
   if (!start) return null;
@@ -1367,4 +1412,47 @@ test("the extension tab home rule rejects every guard it targets when that guard
   assert.deepEqual(extensionTabHomeBreaks({ ...sources, linux: anyMismatch }), ["linux: StaysWhereOpened keeps a tab only in a hosted Browser of its window and profile"]);
   const commented = sources.windows.replace(/(if \(from == target\) \{\s*return true;\s*\})/, "/* $1 */");
   assert.deepEqual(extensionTabHomeBreaks({ ...sources, windows: commented }), ["windows: PlaceTab never moves a tab into the Browser it lives in"]);
+});
+
+const waylandClient = "third_party/gpui/gpui_linux/src/linux/wayland/client.rs";
+
+function sharedSeatDeviceBreaks(source) {
+  const code = withoutComments(source.split(/#\[cfg\(test\)\]\s*mod tests \{/)[0]).replace(/\s+/g, " ");
+  const helper = code.match(/\bfn seat_selection_devices\([^)]*\) -> SeatSelectionDevices \{(.*?)\n?\} (?:fn|pub|impl|struct|enum|type|const|static)\b/)?.[1] ?? "";
+  const rest = code.replace(helper, "");
+  const write = code.match(/\bpub\(crate\) fn write_to_clipboard\(&self, item: gpui::ClipboardItem\) \{(.*?)pub\(crate\) fn read_from_primary/)?.[1] ?? "";
+  const rules = {
+    "GPUI asks for a seat's data or primary selection device only in seat_selection_devices":
+      !/\.get_data_device\(|primary_selection_manager[^;]*\.get_device\(|manager\.get_device\(/.test(rest) && /\.get_data_device\(/.test(helper),
+    "seat_selection_devices makes no device on a display GPUI shares with Chromium":
+      /^ ?if shares_host_display \{ return \(None, None\); \}/.test(helper),
+    "GPUI says it shares the display when it attaches to Chromium's":
+      /\bseat_selection_devices\( ?host\.is_some\(\),/.test(code),
+    "GPUI offers a drag to the platform only while it has a data device to start it on":
+      /\bpub fn can_start_external_drag\(&self\) -> bool \{ self\.0\.upgrade\(\)\.is_some_and\(\|client\| \{ let state = client\.borrow\(\); state\.globals\.data_device_manager\.is_some\(\) && state\.data_device\.is_some\(\) \}\) \}/.test(code),
+    "a copy on a shared display goes to the host that owns the data device":
+      write.indexOf("if write_clipboard_through_host(host, &item) { return; }") >= 0 &&
+      write.indexOf("if write_clipboard_through_host(host, &item) { return; }") < write.indexOf(".set_selection("),
+  };
+  return Object.entries(rules).filter(([, kept]) => !kept).map(([rule]) => rule);
+}
+
+const sharedSeatReverts = [
+  ["GPUI asks for a seat's data or primary selection device only in seat_selection_devices", /let \(data_device, primary_selection\) = seat_selection_devices\(/, "let stray = globals.data_device_manager.as_ref().map(|m| m.get_data_device(&seat, &qh, ()));\n        let (data_device, primary_selection) = seat_selection_devices("],
+  ["seat_selection_devices makes no device on a display GPUI shares with Chromium", /if shares_host_display \{\s*return \(None, None\);\s*\}\s*/],
+  ["GPUI says it shares the display when it attaches to Chromium's", /seat_selection_devices\(\s*host\.is_some\(\),/, "seat_selection_devices(\n            false,"],
+  ["GPUI offers a drag to the platform only while it has a data device to start it on", /&& state\.data_device\.is_some\(\)/, ""],
+  ["a copy on a shared display goes to the host that owns the data device", /if write_clipboard_through_host\(host, &item\) \{\s*return;\s*\}\s*/],
+];
+
+test("GPUI on Chromium's shared Wayland display leaves the seat one data device, Chromium's, and copies through it", () => {
+  assert.deepEqual(sharedSeatDeviceBreaks(read(waylandClient)), [], "mutter keeps only a client's last wl_data_device and Hyprland only its first, so a second device in the shared connection starves one side of every selection (#8794, #7658)");
+});
+
+test("the shared seat device rule rejects every guard it targets when that guard is reverted", () => {
+  const source = read(waylandClient);
+  for (const [rule, guard, replacement = ""] of sharedSeatReverts) {
+    assert.match(source, guard, `the ${rule} guard moved; update its revert`);
+    assert.deepEqual(sharedSeatDeviceBreaks(source.replace(guard, replacement)), [rule]);
+  }
 });

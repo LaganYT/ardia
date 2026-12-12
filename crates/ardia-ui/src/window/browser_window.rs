@@ -26,7 +26,7 @@ use crate::content::peek_overlay::peek_overlay;
 use crate::content::split_view::{pane_rects, resized, split_view};
 use crate::content::toolbar::{is_new_tab_page, shows_extension_new_tab_page};
 use crate::content::web_slot::{PageSlots, SlotCorners, docked_corners, placeholder, web_slot};
-use crate::host::UiHost;
+use crate::host::{HostCommand, UiHost};
 use crate::host_data::{HostLink, HostTopics};
 use crate::keybindings::{self, Dismiss, RunCommand, RunReservedCommand};
 use crate::look::{Look, ui_font};
@@ -1801,7 +1801,7 @@ impl BrowserWindowView {
                     cx,
                 );
                 match crate::popovers::toast::reveal_target(&command) {
-                    Some(path) => self.host.reveal_path(path.to_owned()),
+                    Some(path) => self.host.send(HostCommand::RevealPath(path.to_owned())),
                     None if self.host.toast_command(&command) => {}
                     None => self.run_command(&command, window, cx),
                 }
@@ -1835,6 +1835,12 @@ impl BrowserWindowView {
                 }
                 self.ui.menu = menu;
                 cx.notify();
+            }
+            Msg::RefineMenu { open, into } => {
+                if self.ui.menu.as_ref() == Some(&open) {
+                    self.ui.menu = Some(into);
+                    cx.notify();
+                }
             }
             Msg::NativeMenuClosed => self.retry_commit_refocus_after_menu(window, cx),
             Msg::EditPinnedUrl(tab) => {
@@ -2554,7 +2560,8 @@ impl BrowserWindowView {
             Destination::NewTab | Destination::Group(_) => None,
         };
         if let Some(tab) = target {
-            self.host.navigate(self.window_id.clone(), tab, input);
+            self.host
+                .send(HostCommand::Navigate(self.window_id.clone(), tab, input));
             self.on_store(Topics::ALL, window, cx);
             return;
         }
@@ -2649,7 +2656,11 @@ impl BrowserWindowView {
                 );
                 if !query.is_empty() {
                     self.find_tab = Some(tab.clone());
-                    self.host.find_in_page(tab, query.clone(), true);
+                    self.host.send(HostCommand::FindInPage {
+                        tab,
+                        query: query.clone(),
+                        forward: true,
+                    });
                 }
                 let style = self.find_style();
                 self.replace_input
@@ -2661,7 +2672,7 @@ impl BrowserWindowView {
                 crate::primitives::text_input::focus_input(&self.find_input, window, cx);
             }
             FindMsg::Close => {
-                self.host.stop_finding(tab.clone());
+                self.host.send(HostCommand::StopFinding(tab.clone()));
                 self.dispatch(
                     Action::SetFind {
                         tab,
@@ -2680,8 +2691,12 @@ impl BrowserWindowView {
             FindMsg::Replace { all } => {
                 if !state.query.is_empty() {
                     let replacement = self.replace_input.read(cx).text().to_owned();
-                    self.host
-                        .replace_in_page(tab, state.query, replacement, all);
+                    self.host.send(HostCommand::ReplaceInPage {
+                        tab,
+                        query: state.query,
+                        replacement,
+                        all,
+                    });
                 }
             }
             FindMsg::Next | FindMsg::Previous if state.query.is_empty() => {
@@ -2689,8 +2704,11 @@ impl BrowserWindowView {
             }
             FindMsg::Next | FindMsg::Previous => {
                 ardia_telemetry::counts::count("find_steps");
-                self.host
-                    .find_in_page(tab, state.query, find == FindMsg::Next);
+                self.host.send(HostCommand::FindInPage {
+                    tab,
+                    query: state.query,
+                    forward: find == FindMsg::Next,
+                });
             }
         }
     }
@@ -2724,7 +2742,7 @@ impl BrowserWindowView {
                 let query = input.read(cx).text().to_owned();
                 self.find_tab = Some(tab.clone());
                 if query.is_empty() {
-                    self.host.stop_finding(tab.clone());
+                    self.host.send(HostCommand::StopFinding(tab.clone()));
                 }
                 self.host.dispatch(Action::SetFind {
                     tab: tab.clone(),
@@ -2737,7 +2755,11 @@ impl BrowserWindowView {
                     },
                 });
                 if !query.is_empty() {
-                    self.host.find_in_page(tab, query, true);
+                    self.host.send(HostCommand::FindInPage {
+                        tab,
+                        query,
+                        forward: true,
+                    });
                 }
                 self.on_store(Topics::ALL, window, cx);
             }
@@ -4125,7 +4147,7 @@ impl BrowserWindowView {
             Step::EnterWindow | Step::LeaveWindow => {
                 self.cover_then_toggle(step == Step::EnterWindow, window, cx);
             }
-            Step::ExitPage(tab) => self.host.exit_page_full_screen(tab),
+            Step::ExitPage(tab) => self.host.send(HostCommand::ExitPageFullScreen(tab)),
         }
         self.lift_covers(window, cx);
         self.record_window_full_screen(window, cx);
@@ -5500,6 +5522,7 @@ impl BrowserWindowView {
     ) -> impl IntoElement + use<> {
         let now = crate::sidebar::motion_clock::now();
         crate::sidebar::motion_clock::note_still(cx.reduce_motion());
+        crate::primitives::retired_images::drain_retired(cx);
         if self.ui.menu.is_none()
             && let Some((menu_focus, back)) =
                 crate::popovers::context_menu::take_focus_back(window.window_handle().window_id())
@@ -5512,7 +5535,7 @@ impl BrowserWindowView {
             let target = back.unwrap_or_else(|| self.focus.clone());
             window.defer(cx, move |window, cx| window.focus(&target, cx));
         }
-        crate::live::feed::publish_for(&self.host);
+        self.ui.live_feed = crate::live::feed::for_host(self.host.as_ref(), cx);
         crate::chrome_slots::sync_thread(cx);
         let state = Arc::clone(&self.state);
         let Some(browser) = state.window(self.window_id.as_str()).cloned() else {
@@ -6658,7 +6681,11 @@ impl BrowserWindowView {
                 this.child(deferred(toasts).with_priority(2))
             })
             .when_some(
-                crate::sidebar::tab_switcher::overlay(&chrome),
+                crate::sidebar::tab_switcher::overlay_with_backdrop(
+                    &chrome,
+                    crate::window::looks_active_in(window, cx),
+                    self.backdrop.panel_fallback(window),
+                ),
                 |this, switcher| this.child(deferred(switcher).with_priority(2)),
             )
             .when_some(

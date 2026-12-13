@@ -24,6 +24,8 @@ use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
+pub type HistoryMap = IndexMap<String, Arc<History>>;
+pub type BookmarkMap = IndexMap<String, Arc<BookmarkTree>>;
 pub type ProfileMap = IndexMap<ProfileId, Arc<Profile>>;
 pub type WindowMap = IndexMap<WindowId, Arc<BrowserWindow>>;
 pub type TabMap = IndexMap<TabId, Arc<Tab>>;
@@ -74,8 +76,8 @@ pub struct BrowserState {
     pub settings_meta: Arc<SettingsMeta>,
     pub last_profile_id: Option<ProfileId>,
     pub downloads: Arc<DownloadList>,
-    pub history: Arc<IndexMap<String, Arc<History>>>,
-    pub bookmarks: Arc<IndexMap<String, Arc<BookmarkTree>>>,
+    pub history: Arc<HistoryMap>,
+    pub bookmarks: Arc<BookmarkMap>,
     pub typed_redirects: Arc<TypedRedirects>,
     pub boosts: Arc<crate::boosts::Boosts>,
     pub air_traffic: Arc<AirTrafficConfig>,
@@ -93,6 +95,8 @@ pub struct LinkDecision {
     pub group_key: Option<String>,
     pub by: Option<RoutedBy>,
 }
+
+mod session;
 
 fn to_json<T: serde::Serialize>(value: &T) -> Value {
     serde_json::to_value(value).unwrap_or(Value::Null)
@@ -1105,11 +1109,9 @@ impl BrowserState {
         let history = self.suggestion_history(profile);
         let bookmarks = self.suggestion_bookmarks(profile);
         let redirects = self.suggestion_redirects(profile);
-        SuggestionIndex::build(
-            history
-                .into_iter()
-                .flat_map(|h| h.rows())
-                .chain(redirects.iter().map(TypedRedirect::row)),
+        SuggestionIndex::build_with_redirects(
+            history.into_iter().flat_map(|h| h.rows()),
+            redirects.iter().map(TypedRedirect::row),
             bookmarks.into_iter().flat_map(|b| b.rows()),
         )
     }
@@ -1400,10 +1402,6 @@ impl BrowserState {
         }
         out.insert("version".into(), WRITTEN_SESSION_VERSION.into());
         Value::Object(out)
-    }
-
-    pub fn session_json(&self) -> String {
-        serde_json::to_string(&self.to_session_value()).unwrap_or_else(|_| "{}".to_owned())
     }
 
     pub fn profile_index(

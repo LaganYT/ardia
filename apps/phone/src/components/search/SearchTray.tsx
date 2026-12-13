@@ -84,10 +84,6 @@ const DockedContext = createContext(false);
 
 const SEARCH_DOCK_PLACE: SearchPanelPlace = { corners: "all", cardInset: searchPanel.fieldInset, cardGap: searchPanel.dockGap, fieldInset: 0, fieldTop: 0, gapAbove: 0, gapAboveKeyboard: searchPanel.dockGap, underKeyboard: 0 };
 
-const DOCKED_SPRING = { duration: 280, dampingRatio: 1 } as const;
-
-const DOCKED_SEPARATOR_INSET = searchPanel.rowInset + searchPanel.rowLeading + searchPanel.iconSlot + searchPanel.iconGap;
-
 const TRAY_ROWS_INSET = searchPanel.fieldInset;
 
 const panelRowRadius = (panelRadius: number) => concentricRadius(panelRadius, TRAY_ROWS_INSET);
@@ -672,6 +668,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
     return departurePose.value?.lift ?? liftOf(heldLift.value, frameHeight ?? keyboard.height.value, keyboard.full.value, hasLanded.value, isClosing.value, pinned.value, floor.value, typesOnHardware.value);
   };
   const dimStyle = useAnimatedStyle(() => ({ opacity: dim.value * trayArrivalPose(arrival.value, reduceMotion).opacity * (1 - clampedProgress(drag.value, trayHeight + currentLift())) }), [trayHeight, safeBottom, reduceMotion]);
+  const frostsPage = origin === "page" && panel && !solid && !standby && usesGlass() && Platform.OS === "android" && Platform.Version >= 33;
   const covered = useTrayCovers((state) => state.covers > 0);
   const trayOnTop = !closing && !covered && !voice && !standby;
   useEffect(() => {
@@ -719,6 +716,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
       {closing || standby ? null : <FabricCatchUp motion={trayMotionNow} testID="trayFabricCatchUp" />}
       {bornStandby ? <UiFrameMark testID="traySearchUiMark" style={[uiFrameMarkStyle, revealStyle]} animatedProps={shownMark} /> : null}
       <Animated.View testID="trayDim" style={[StyleSheet.absoluteFill, dimStyle]}>
+        {frostsPage ? <LookFrost source={SURFACES_FROST} variant="glass" cornerRadius={0} fill={ink.clear} dark incognito={incognito} style={StyleSheet.absoluteFill} /> : null}
         <GestureDetector gesture={backdropTap}>
           <View
             testID="trayDimTap"
@@ -728,7 +726,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
             {...screenReaderActions([{ name: "activate", run: closeFromTouch }])}
             onAccessibilityEscape={closeFromTouch}
             collapsable={false}
-            style={[StyleSheet.absoluteFill, { backgroundColor: origin === "page" ? theme.trayDim : ink.clear }]}
+            style={[StyleSheet.absoluteFill, { backgroundColor: origin === "page" && !frostsPage ? theme.trayDim : ink.clear }]}
           />
         </GestureDetector>
       </Animated.View>
@@ -1165,7 +1163,7 @@ function StagedTray() {
   const dockedShown = useSharedValue(0);
   const dockedUp = docked && !closing;
   useEffect(() => {
-    dockedShown.value = reduceMotion ? withTiming(dockedUp ? 1 : 0, { duration: barReturnMotion.fadeMs }) : withSpring(dockedUp ? 1 : 0, DOCKED_SPRING);
+    dockedShown.value = reduceMotion ? withTiming(dockedUp ? 1 : 0, { duration: barReturnMotion.fadeMs }) : withSpring(dockedUp ? 1 : 0, trayMotion.dock);
   }, [dockedUp, reduceMotion]);
   const dockedFade = useAnimatedStyle(() => ({ opacity: dockedShown.value * (1 - clampedProgress(drag.value, travel.value)) }));
   const barSystemGlass = useBarSystemGlass();
@@ -1342,7 +1340,7 @@ const resultsIn = FadeIn.duration(trayMotion.resultsIn);
 const resultsOut = FadeOut.duration(trayMotion.resultsIn);
 
 const labelSlide = 25;
-const modeAccessoryMotion = { duration: 200, easing: tabsCurve.easeInOut };
+const modeAccessoryMotion = trayMotion.accessory;
 const micIn = FadeInLeft.duration(modeAccessoryMotion.duration).easing(modeAccessoryMotion.easing);
 const micOut = FadeOutLeft.duration(modeAccessoryMotion.duration).easing(modeAccessoryMotion.easing);
 
@@ -1621,7 +1619,6 @@ const TrayRows = memo(function TrayRows({ dismissDrag }: { dismissDrag: GestureT
   );
   const arc = useContext(SearchPanelContext);
   const docked = useContext(DockedContext);
-  const separator = useTheme().separator;
   const session = useSearchSession();
   const dockedList = useRef<ScrollViewInstance>(null);
   const dockedFrame = useRef<DockedScrollState>(createDockedScrollState());
@@ -1772,12 +1769,7 @@ const TrayRows = memo(function TrayRows({ dismissDrag }: { dismissDrag: GestureT
             }
           }}
         >
-          {rowViews.map((view, index) => (
-            <View key={index}>
-              {view}
-              {index > 0 ? <View style={[styles.dockedSeparator, { backgroundColor: separator }]} /> : null}
-            </View>
-          )).reverse()}
+          {rowViews.map((view, index) => <View key={index}>{view}</View>).reverse()}
           {currentPage}
         </ScrollView>
     );
@@ -2037,7 +2029,6 @@ const styles = StyleSheet.create({
   dockedRows: { flexGrow: 0, flexShrink: 1 },
   dockedField: { backgroundColor: ink.clear, borderColor: ink.clear },
   dockedRowsContent: { flexGrow: 1, justifyContent: "flex-end", paddingHorizontal: searchPanel.rowInset },
-  dockedSeparator: { height: StyleSheet.hairlineWidth, marginStart: DOCKED_SEPARATOR_INSET - searchPanel.rowInset },
   dockedCompanion: { position: "absolute", left: 0, right: 0 },
   dockedReveal: { flex: 1, justifyContent: "flex-end" },
   stagePanel: { position: "absolute", left: 0, right: 0 },

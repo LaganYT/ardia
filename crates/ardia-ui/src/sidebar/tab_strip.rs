@@ -1,3 +1,7 @@
+mod insets;
+
+pub use insets::{full_screen_menu_right, strip_left, strip_right};
+
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -24,9 +28,10 @@ use crate::primitives::glass_states::{
 };
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::theme_bridge::hsla;
+use crate::sidebar::pinned_grid::click;
 use crate::sidebar::row_look;
 use crate::sidebar::strip_layout::*;
-use crate::sidebar::tab_row::{drag_payload, row_id};
+use crate::sidebar::tab_row::{drag_payload, plain_press, row_id, tab_press_target};
 use crate::window::chrome::{Chrome, TabDrag, TabDragGhost, tab_title};
 use crate::window::layout::Rect;
 
@@ -592,6 +597,7 @@ fn press_handlers_in(
     let press_window = c.window.id.as_str().to_owned();
     let press_tab = tab.id.clone();
     let press_switches = !c.is_active(&tab.id);
+    let top_app = dock.is_some() && ardia_state::pin_share::is_top_app(tab);
     let pick_window = c.window.id.clone();
     let card_other_profile = tab.profile_id != c.window.profile_id;
     let close_key = chip_hover_key(c.window.id.as_str());
@@ -614,19 +620,14 @@ fn press_handlers_in(
     let deferred_pick = {
         let emit = c.emit.clone();
         let id = tab.id.clone();
-        let window_key = c.window.id.as_str().to_owned();
         let pick_window = c.window.id.clone();
         move |event: &gpui::ClickEvent, window: &mut gpui::Window, cx: &mut gpui::App| {
             if let gpui::ClickEvent::Mouse(click) = event {
-                let clicks = crate::click_chain::click(
-                    &crate::sidebar::tab_row::tab_press_target(&id),
-                    event,
-                    window,
-                );
-                if !crate::sidebar::tab_row::plain_press(&click.down, clicks) {
+                let clicks = crate::click_chain::click(&tab_press_target(&id), event, window);
+                if !plain_press(&click.down, clicks) {
                     return;
                 }
-                note_switch_press(&window_key, &id, click.up.position);
+                note_switch_press(pick_window.as_str(), &id, click.up.position);
                 crate::sidebar::strip_counts::note_pick(&pick_window, motion_clock::now());
             }
             emit.send(
@@ -668,32 +669,26 @@ fn press_handlers_in(
     .on_mouse_down(MouseButton::Left, move |event, window, cx| {
         cx.stop_propagation();
         crate::sidebar::strip_hover::chip_pressed(&press_window, &press_tab, window, cx);
-        let clicks = crate::click_chain::down(
-            &crate::sidebar::tab_row::tab_press_target(&press_tab),
-            event,
-            window,
-        );
-        if defer_pick && crate::sidebar::tab_row::plain_press(event, clicks) {
+        if top_app && click::pop_out_press(event) {
             return;
         }
-        if press_switches
-            && !crate::keybindings::primary_held(&event.modifiers)
-            && !event.modifiers.shift
-        {
+        let clicks = crate::click_chain::down(&tab_press_target(&press_tab), event, window);
+        if defer_pick && plain_press(event, clicks) {
+            return;
+        }
+        let toggle = crate::keybindings::primary_held(&event.modifiers);
+        if press_switches && !toggle && !event.modifiers.shift {
             note_switch_press(&press_window, &press_tab, event.position);
             crate::sidebar::strip_counts::note_pick(&pick_window, motion_clock::now());
         }
-        if event.modifiers.alt
-            && event.modifiers.shift
-            && !crate::keybindings::primary_held(&event.modifiers)
-        {
+        if event.modifiers.alt && event.modifiers.shift && !toggle {
             pick.send(Msg::PickTabIntoGroup(id.clone()), window, cx);
             return;
         }
         pick.send(
             Msg::PickTab {
                 tab: id.clone(),
-                toggle: crate::keybindings::primary_held(&event.modifiers),
+                toggle,
                 range: event.modifiers.shift,
             },
             window,
@@ -725,6 +720,9 @@ fn press_handlers_in(
     })
     .on_mouse_up_out(MouseButton::Middle, move |_, window, cx| {
         close.send(Msg::MiddleCancelTab(middle.clone()), window, cx);
+    })
+    .when(top_app, |this| {
+        this.on_click(click::pop_out_on_click(c, tab))
     })
     .when(defer_pick, |this| this.on_click(deferred_pick))
     .on_mouse_down(MouseButton::Right, move |event, window, cx| {
@@ -2453,7 +2451,7 @@ fn dock_face_glyph(c: &Chrome, tab: &Tab, active: bool) -> AnyElement {
         .text_size(px(dock_letter_size()))
         .font_weight(FontWeight::MEDIUM)
         .text_color(c.p.text_tab.opacity(alpha))
-        .child(crate::sidebar::tile_letters::tile_letters_of(tab))
+        .child(crate::sidebar::tile_letters::tab_letters_face(tab))
         .into_any_element()
 }
 
@@ -3128,26 +3126,6 @@ fn scroll_of(window: &WindowId) -> ScrollMemo {
             .or_insert_with(|| (ScrollHandle::new(), None))
             .clone()
     })
-}
-
-pub fn strip_left(frame: crate::window::caption_buttons::WindowFrame, menu: bool) -> f32 {
-    if !frame.full_screen {
-        TRAFFIC_LIGHTS_WIDTH + LIGHTS_GAP
-    } else if menu {
-        full_screen_menu_right(frame) + LIGHTS_GAP
-    } else {
-        8.0
-    }
-}
-
-pub fn full_screen_menu_right(frame: crate::window::caption_buttons::WindowFrame) -> f32 {
-    use crate::window::caption_buttons::{caption_metrics_of, control_center, platform};
-    control_center(ardia_theme::layout::lights::TOP_STRIP_CENTER, 0, frame)[0]
-        + caption_metrics_of(platform()).button / 2.0
-}
-
-pub fn strip_right(controls: f32) -> f32 {
-    84.0f32.max(controls + 8.0 + 6.0)
 }
 
 const NEW_TAB_SLOT: &str = "~new";
@@ -4313,6 +4291,10 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
 
 pub const STRIP_LABEL_FROM: f32 = 700.0;
 
+pub fn first_tab_clear_of_card(layout: &crate::window::layout::ChromeLayout, strip: Rect) -> f32 {
+    layout.card.x - strip.x + layout.frame.radius + FLARE
+}
+
 pub fn tab_strip(c: &Chrome, rect: Rect) -> AnyElement {
     let frame = c
         .layout
@@ -4334,7 +4316,8 @@ pub fn tab_strip(c: &Chrome, rect: Rect) -> AnyElement {
             crate::window::caption_buttons::Spot::Strip,
             frame,
         )
-    };
+    }
+    .max(first_tab_clear_of_card(c.layout, rect));
     let downloads = crate::sidebar::header::has_downloads(c);
     let fit = if rect.w < STRIP_LABEL_FROM {
         crate::sidebar::update_button::Fit::Icon

@@ -2316,7 +2316,7 @@ Metal.
   with the page's full address in the field, all of it selected, so typing replaces it (the arc panel used to empty
   it); from + the field is empty. Either way the open is the close run backwards: the moment `present` runs, the
   stage lays a glass shape over the control (`StageLead`, `SearchStageLead.swift`) and springs it wider on
-  `stageDeepen` (0.28, damping 1) with the control's glyph riding it, before the panel's content has laid out; once
+  `stageDeepen` (0.2, damping 1) with the control's glyph riding it, before the panel's content has laid out; once
   it has, `StageEmergence` takes the lead's shown frame and radius (the path a reopen mid-close uses) and grows it
   into the field and the card as the keyboard rises. Every cancel (dim tap, swipe down, the back action;
   all of them run `cancelSearch`) folds the panel straight back into the control it came from in one spring (`StageMorph.landsOffCentre` picks the direct
@@ -2334,7 +2334,7 @@ Metal.
   `interactive` it is the system's interactive glass, which is the +'s press (the RN lift only cancels
   `PressInPlace`'s shrink). The Space colour tints the + alone; the panel is neutral glass. On open the stage holds
   the panel's glass at the + frame and radius, then springs its frame and corners to the card on `stageDeepen`
-  (0.28, 1), with the card lens on the same spring so the clip and the glass edge never part. The fold back flies
+  (0.2, 1), with the card lens on the same spring so the clip and the glass edge never part. The fold back flies
   `StageMorphView`, whose surface is the same system glass, so the shape that lands and the + it lands on are one
   material. Not yet in a shared `UIGlassContainerEffect`: the + lives in the bar and the panel in the stage above
   the dim, two view trees at different depths, so one container cannot hold both without moving the +'s glass into
@@ -2344,13 +2344,16 @@ Metal.
   command bar (`docked` in `StagedTray`) the stage's card is only the field: one glass capsule (`SEARCH_DOCK_PLACE`:
   16 pt side insets, `searchPanel.dockGap` 8 pt above the keyboard, corners `fieldHeight / 2`, the field's own fill
   and edge dropped), so the morph engine grows the + or the address capsule straight into it and folds it back with
-  no change to its springs. That capsule is the scene's only glass. Behind it the dim carries a `SystemGlass` with
-  `backdrop`, a `UIBlurEffect(.systemThickMaterial)` that materializes and clears with the same effect spring
-  (`didMoveToWindow` runs a spring that was asked for before the view had a window, since the backdrop mounts with
-  the open). The suggestions and pins sit outside the card in `trayDocked`, above the field and on the material,
-  bottom-up so the best match is nearest the thumb: plain rows with hairline separators inset to the text, no
+  no change to its springs. That capsule is the scene's only glass. Behind it the dim carries `StageBackdrop`
+  (`SearchStageBackdrop.swift`), a `UIBlurEffect` that materializes and clears with the same effect spring (a
+  spring asked for before the dim has a window runs once it attaches, since the backdrop mounts with the open). Its
+  material follows Glass Clarity: `.systemMaterial` toward Frosted (below 25 %), `.systemThinMaterial` around
+  Standard and in Incognito, `.systemUltraThinMaterial` toward Clear (above 75 %), with no tint or wash over it
+  (`.systemThickMaterial` read as a solid sheet). Classic and Reduce Transparency skip the blur for the flat dim.
+  The suggestions and pins sit outside the card in `trayDocked`, above the field and on the material,
+  bottom-up so the best match is nearest the thumb: plain rows with no separators between them, no
   cards, and with an empty query one row of 52 pt pinned icons (the favicon at the app-icon corner, 22.37 %)
-  above them, hidden while typing. The list reveals with the stage's `rowsReveal` fade and leaves on a 0.28 s,
+  above them, hidden while typing. The list reveals with the stage's `rowsReveal` fade and leaves on a 0.2 s,
   damping 1 spring (a short fade under Reduce Motion). The incognito switch in the field is the SF Symbol `eyes`
   (`eyes.inverse` when on) at the mic's size and colour; `hat.and.glasses` isn't in the iOS 27 symbol set.
 - **Seen on the simulator** (an iPhone 18 Pro simulator on the Mac, iOS 27.0, 60 Hz, 2026-11-24), late frames
@@ -2875,7 +2878,7 @@ and appears over it. The phone reads the text from the live tab and processes it
   revision that a session and the Android watcher's delayed checks compare, so work from before an off and on again
   stays dead. The writer choice on Android is stored separately and survives the switch.
 
-- **Where it starts.** Pinch in on a web page at its minimum zoom or choose More Actions › Summarize Page in the page menu.
+- **Where it starts.** Pinch in on a web page at its minimum zoom or choose Summarize Page in the page menu.
   Both wait for the page to finish loading. `PagePinchWatcher` in `packages/phone/ios/PageSummary.swift` watches beside
   WebKit's own pinch. The decision is `PagePinch` in ArdiaKit's `ArdiaBrowser/Web` (`PagePinchTests`): it starts only
   when the scroll view's `zoomScale` sits at its `minimumZoomScale`, on a visible, loaded http(s) page. Once the fingers
@@ -3560,12 +3563,43 @@ everywhere. Every motion value that was picked by platform now takes the iPhone'
   state, so even a reload that finishes during the pull animation dismisses the spinner. Watch
   `usage_counts.pull_refresh_timeouts` for pulls that reach the eight-second timeout.
 
+### Shared phone motion (2026-12-12)
+
+The search field grows out of the bar in about 200 ms with no bounce: the stage's `stageDeepen`, `stageOpenWiden`
+and `stageOpenSpring` are critically damped 0.2 s springs on iPhone, and Android's tray arrives on a 0.2 s critically
+damped spring and rises in 200 ms. On Android 13 and later the Glass search panel sits over a page on live dark glass
+(`LookFrost` `glass`, which carries the Glass Clarity blur, veil and dim) in place of the flat dim, so nothing stacks
+on the frost. Thin frost over a WebView defaults to a solid fill. Classic, Reduce Transparency and older Android keep
+the dim layer alone.
+iPhone docked search uses `SearchStageBackdrop`. The Start page keeps its 280 ms rise.
+The deck entrance and drawn menus use critically damped springs with a 0.28 s response and overshoot clamping. Drawn menus close in 180 ms.
+Sheets use a 0.34 or 0.36 s response to open and 0.28 s to close. Press release uses 0.22 s.
+With Reduce Motion the browsing bar fades in place and the compact pill changes position without sliding.
+
 Kept per platform on purpose: Remove animations snaps on Android (`reducedMotionMs`); Android opens a card in the
 column layout through the deck card in Reanimated (`cardOpen`), because iPhone's opening card is a Core Animation
 growth and the Android equivalent (`coveringCard`) is still behind the `ArdiaOpeningCard` lab flag, while both phones
 open through the pulled card in the redesign; and the host pill stays mounted with its glass shown at once on Android,
 which the bar's fold needs. No new telemetry: `deck_pulls_hitched` keeps watching the swipe into the deck, and
 `card_opens_waited` the card opens.
+
+### Page menu order
+
+Reader, Find on Page, Copy Link and Share start in that order. After three uses, an action can move ahead of
+less-used actions the next time the menu opens. Ties follow the original order. Material You keeps Find on Page
+in its own row.
+
+The page menu shows Summarize Page, Send to Device and Translate directly when available.
+Android also shows Print and Add to Home screen here. On iPhone, those actions live in the Share sheet.
+Site Settings stays last.
+
+Below the quick action tiles, every row (Fill Password or Find on Page, Content Blockers, Open in App, Open in Default
+Browser, Summarize Page, Send to Device, Translate, Print, Add to Home screen, Site Settings) sits in one continuous
+rounded card with no gaps, divider lines or inner corners between rows (owner, 2026-12-13). The tiles stay their own
+shapes above it. This holds for the iPhone's sheets, Android's default design and Material You.
+
+The local preference `pageMenu.actionUses` stores four counts in the order defined by `MENU_ACTIONS`.
+Incognito tabs always use the default order and never update the counts.
 
 ### Android's default design is the iPhone's (the owner, 2026-11-30, #4985)
 
@@ -3725,7 +3759,14 @@ and drawn-menu usage counts; no new telemetry fields are sent.
     tabs there. A second tap restores the regular deck and its scroll position. Closing the last Incognito card
     leaves the Incognito deck open. The Archive capsule and Open Archive stay on the regular side. Android's
     standard deck keeps regular and private tabs together. Watch `deck_incognito_switches` for use.
-  - The bottom bars sit 24 points in from the screen's sides, up from 12 (build 13, the owner: more side spacing, like Safari's bottom bar but a bit less). Safari's bar on the iPhone 17 Pro Max simulator (iOS 27.0) sits 34 points in on both sides, its back circle and tabs circle 48 points and 8 points from the address capsule, read from the accessibility frames and checked on the pixels; 24 is between our 12 and Safari's 34. One token, `chromeLayout.barSideInset`, sets the browsing bar (`FloatingBar`), the deck's bottom bar (`DeckBottomBar`, and its plus menu's anchor) and the start page's bar (`StartPage`), so the three line up when one turns into another. Since the follow-up to build 13 (the owner: the Space picker and ··· should sit as far in as the bottom row) it also sets the deck's header (`DeckHeader`: the Space picker, the Incognito pill, the ··· and their menus' anchors) and the Archive capsule under it, so the deck's top and bottom rows share one edge, and the grid keeps its 16. Since 2026-12-12 (owner: the iPhone's 38 pt concentric edge left the deck's rows too far in) the deck's header and bottom row use their own 16 pt edge on both phones (`deckChromeLayout.edge`), and the browsing bar and start page keep `chromeLayout.barSideInset`; the deck's bar and the page's bar cross-fade, so they need not line up. The safe-area side inset still adds to it in landscape. Watch `deck_bar_swipes` and `deck_bar_swipes_returned`: a narrower bar shouldn't change how often a swipe up on it lands.
+  - Start, browsing and the tab deck share the iPhone bottom bar inset. On any iPhone with rounded display corners
+    (`ROUNDED_PHONE_BAR`) the 48 pt controls sit 15 pt above the bottom edge, inside the home indicator's inset as
+    Safari's bar does, and 20 pt from the sides with 8 pt gaps; square-cornered iPhones and iPads keep an even
+    16 pt. The address capsule shows a magnifier on the left, the page's domain centred between it and the `···`,
+    and the tabs button shows the tab count (up to 99+). Android keeps its bar 4 pt above the gesture handle or 8 pt
+    above the buttons. The glass container uses the same gap so the controls stay separate at
+    rest. Search Tabs and its temporary label during a pull use the address field’s icon and text offsets.
+    The deck header and Android deck keep their 16 pt inset. Watch `deck_bar_swipes` and `deck_bar_swipes_returned`.
   - Closing a card has no dust cloud. The card flies off the top on main's `flyAway` spring (response 0.32, no bounce), starting at the flick's speed, and the cards after it close the gap in the same frames: the order drops the card at once and a leaving record (`DeckLeave` in `lib/deckGeometry.ts`, timed by one UI-thread clock) draws it until it is off the screen. Closing the last tab lets the card leave before the start screen comes. With Reduce Motion the card fades where it is.
 
 - Find on Page on iPhone is WebKit's own find panel (`UIFindInteraction`), as main's SwiftUI app has, decided from the side-by-side screenshots in `/tmp/ardia-phone-shots/find-on-page/`. The app's own find bar stays for Android, and on iPhone behind the launch switch `-ArdiaAppFind YES` for comparison. `find_opened_system` and `find_opened_bar` count which one opens.
@@ -4659,6 +4700,10 @@ Not audited at all: Compose's `SyncSetupContent` internals inside onboarding.
 - Matches Compose, not a gap: with the on-screen keyboard up, the first Back only drops the keyboard and the tray stays, with the start page's logo hidden behind it, because the keyboard takes that Back in both apps (F4 sync12, the owner's call on 2026-11-15).
 
 ## Build and run
+
+Build the checked-in Android project with Gradle. Expo 58's `expo prebuild` recreates `android/` by default,
+dropping `BrowserActivity` and the network security configuration. Even `--no-clean` expects a `MainActivity`.
+The phone's Node tests check the application manifest and its trust anchors directly.
 
 ```
 scripts/agent/locked pod -- pnpm install             once, from the repo root
@@ -6271,16 +6316,14 @@ docked Material menu, Duo):
   full address. Elsewhere addresses wrap without ellipsis and scroll inside the header when they exceed its line limit. Tapping still
   opens address editing; temporary feedback such as Copied takes priority. Switching from Glass to Material
   resets the search tray's prefill policy so editing keeps the address without restarting the app.
-- Site Settings in the page menu (owner, 2026-11-28) starts with the site: its host, Night Shade, Page Zoom, Desktop
-  Site and, outside private tabs, a switch for each of camera, microphone and location the site holds (off revokes it). A grant belongs to the
+- Site Settings in the page menu (owner, 2026-11-28) starts with the site: its host, Content Blockers (the page
+  menu's own switch, `setBlockersOn`), Night Shade, Page Zoom, Desktop Site and, outside private tabs, a switch for each of camera, microphone and location the site holds (off revokes it). A grant belongs to the
   page when their origins match (`siteOrigin` in `lib/siteOrigin.ts`: scheme, host and non-default port, so
   `www.` and ports count, two ports on one host stay apart, and Android's `https://host/` form matches).
-  Below them, on both phones, are the every-site settings (Content blocking with Filter Lists and Trusted Sites, the
-  Night Shade default, Swipe to Navigate, Collapse Bottom Bar) in the same page (owner, 2026-12-12: one tap reaches all
-  of them; this replaces 2026-12-07's single All Site Settings row). On iPhone they are `ExpoSiteSettingsSections`, the
-  same sections as Settings › Site settings; Filter Lists and Trusted Sites wait for the menu sheet to dismiss before
-  opening Settings › Site settings › that page (`openAllSiteSettings` with a route), so Settings stays one back away.
-  Android's drawn menu lists `SiteSettingsGroups` under the site's rows. It is offered only on a web page
+  The page holds only that site's settings, with no other site's data and no All Site Settings row (owner,
+  2026-12-13; this replaces 2026-12-12's All Site Settings row). The every-site settings stay in Settings › Site
+  settings, reached through Settings as usual: Content blocking with Filter Lists and Trusted Sites, the Night Shade
+  default, Swipe to Navigate, Collapse Bottom Bar and every site's permissions. It is offered only on a web page
   (`menuPage: "siteSettings"`, `openSiteSettings`).
   On iPhone the page replaces the menu's content in the same sheet, with no sideways push (owner, 2026-12-12: no
   slide from the right; this replaces 2026-12-07's push inside the sheet's `NavigationStack`). The sheet's pathless
@@ -6290,23 +6333,29 @@ docked Material menu, Duo):
   `Toggle`s, and a system `Stepper` for Page Zoom (one adjustable element whose value reads the percentage; the
   percentage beside it resets to 100%). Which one shows follows `menuPage` (`openSiteSettings` opens it; Back calls
   `closeMenuSubpageFromNative`, which applies only to the presentation that sent it). A URL change in the same tab
-  returns the sheet to the menu. The sheet grows to the large detent for the site page so the whole page shows at
-  once, and going back returns to the menu's height. The Form's corners and insets are the system's own.
-  When the site's rows show, the every-site sections are titled "Content blocking on all sites" and "Browsing on all
-  sites", and their Night Shade picker reads "Default Night Shade" so it is not mistaken for the site's switch
-  (`everySiteTitles` in `SitePages.tsx`, on both phones); Settings › Site settings keeps the plain titles. As before
-  #7744, the page lists only this site's permissions; every site's grants stay in Settings › Site settings.
+  returns the sheet to the menu. The site page opens at the medium detent where available and can expand to
+  the large detent. Back restores the menu's height. The Form's corners and insets are the system's own.
+  As before #7744, the page lists only this site's permissions; every site's grants stay in Settings › Site settings.
   Earlier versions were dropped: a drawn card that rose over the dimmed menu with a drawn Back (2026-11-28 to
   2026-12-07), a push inside the sheet's `NavigationStack` (2026-12-07 to 2026-12-12), swapping the menu sheet's
   content to Settings at the large stop, and a second SwiftUI sheet presented from the menu's (a sheet on a sheet).
-  Android's drawn sheet cross-fades to the same page, and its back returns to the menu.
+  Android's drawn sheet cross-fades to the same page, and its back returns to the menu. Its floating card fits the
+  page's measured height, as it fits the menu's rows, so a short page ends with the card instead of leaving the full
+  sheet blank below it; a page taller than the screen stops at the safe top and scrolls. Once the card has hidden it
+  returns to the menu, so a reopen never swaps the page and the card's height in the commit that starts its spring.
 - The menu's own rows follow the concentric rule on iPhone (owner, 2026-11-30 and 2026-12-07: every corner concentric
   with the sheet's, every gap equal to the 12 pt inset). The capsule's top corners are the sheet's 38 pt less the 12 pt
-  inset, and the last group's bottom corners are the floating sheet's (the screen's corner radius less the sheet's 8 pt
+  inset, and the row card's bottom corners are the floating sheet's (the screen's corner radius less the sheet's 8 pt
   float) less the inset (`SYSTEM_MENU_EDGES` in `SystemPageMenu.tsx`, passed to `PageMenuWords` as `edges`). The
   sheet's height detent is the rows' height less the bottom safe-area inset (`menuDetents`), because the system sheet
   adds that inset below a height detent; the rows now end one 12 pt inset above the sheet's bottom, as the card does,
-  instead of about 45 pt above it. The gap between groups and between tiles is the same 12 pt as the inset
+  instead of about 45 pt above it. When the rows are taller than the window less its top and bottom insets (landscape),
+  the sheet stops at its tallest and the rows keep the bottom inset, so the last row scrolls clear of the home
+  indicator. The sheet is painted in the menu's fill (`presentationBackground`), and the fill runs under the landscape
+  side insets with the rows padded by the larger of them, so no band of the sheet's own background shows beside the
+  rows. The four action tiles are a fixed 56 pt tall (`pageMenuCards.tileHeight`) with a 26 pt glyph and 12 pt corners
+  in portrait and landscape, so a wide sheet gets wide, short tiles instead of tiles as tall as they are wide, on every
+  page menu look; tiles that wrap at large text keep growing with their captions. The gap between the capsule, the tiles and the row card, and between tiles, is the same 12 pt as the inset
   (`pageMenuCards.sectionGap`, `tileGap`). Content Blockers (the site's ads, trackers and cookie banners together) is a system SwiftUI `Toggle` hosted in the row
   (`Host` with `labelsHidden`, the row's words hidden from VoiceOver so the switch reads as one element). It and
   Desktop Site close the menu because they reload the page, as Safari's Request Desktop Website does; Night Shade,
@@ -6523,6 +6572,10 @@ Whole stack (`SettingsView.swift`):
 - Presentation: main uses a plain `.sheet(item:)` from `RootView`, with no presentation modifiers. On iPhone ours is
   Expo UI's `BottomSheet` with none either (`ExpoSettingsSheet`): system detent, corners, drag to dismiss and
   scaled-back page; Done and a drag both close Settings through `onIsPresentedChange`.
+- Done appears at the root of the Settings sheet. Pushed pages keep their Back button. On iPhone,
+  `ExpoSettingsDone.tsx` passes `sharedBackground="hidden"` to the toolbar item. Our `@expo/ui` patch maps
+  it to SwiftUI's `.sharedBackgroundVisibility(.hidden)`, leaving the blue label and its tap area intact.
+  Archive and Library keep the capsule. Android's Glass and Classic layouts also show Done as plain text.
 - Every page a screen links to is drawn whole before the tap, so a push slides in with its title and rows from the
   first frame (#4066; a title-only placeholder slid in empty for about 380 ms). A page drawn early touches no
   network and no site data: its mount work (refreshes, `settings_panes_opened`) runs through `useWhenOpened` each
@@ -6543,11 +6596,18 @@ in Material with it on.
 1. Sync card: `NavigationLink` to Sync; `SettingsIconTile("macbook.and.iphone", sync blue, baseSide 56)` beside a
    headline title and a subheadline secondary status (`.contentTransition(.opacity)`), 6 pt vertical padding, 14 pt
    gap, one accessibility element. First, as the account comes first in iOS Settings.
-2. The panes, one section, each a `NavigationLink` with a Mac-style tile (`SettingsRowLabel`, 29 pt) and its title
-   only: General (`gearshape.fill`, neutral, the Mac's gray), Tabs (`square.on.square.fill`, orange), Appearance
-   (`circle.lefthalf.filled`, #5856D6, the Mac's indigo), Search (`magnifyingglass`, blue), Site settings (`globe`,
-   #30B0C7, the Mac's teal) and Experimental (`sparkles`, purple, only when Browse for Me or Pinch to Summarize is
-   offered). Tiles appear only here, as on the Mac they appear only in the sidebar.
+2. The panes, in three sections with no headers (`SETTINGS_ROOT_GROUPS` in `settingsRootPanes.ts`, 2026-12-13),
+   each a `NavigationLink` with a Mac-style tile (`SettingsRowLabel`, 29 pt), its title only, and 2 pt of extra
+   padding above and below, so each row is 4 pt taller than the system's:
+   - General (`gearshape.fill`, neutral, the Mac's gray), Passwords (`key.fill`, green), Tabs
+     (`square.on.square.fill`, orange);
+   - Appearance (`circle.lefthalf.filled`, #5856D6, the Mac's indigo), Search (`magnifyingglass`, blue), Picture in
+     Picture (`pip.fill`, green, only when offered);
+   - Site Settings (`globe`, #30B0C7, the Mac's teal), Experimental (`sparkles`, purple, only when Browse for Me or
+     Pinch to Summarize is offered).
+
+   A pane that isn't offered leaves its section, and a section left empty isn't drawn. Android's Settings root uses
+   the same three groups in both designs. Tiles appear only here, as on the Mac they appear only in the sidebar.
 Each pane (`ExpoSettingsPanes.tsx`) is a `Form` of plain rows: the title, with a footnote description in secondary
 under it where the Mac has one, no icon tile. Titles and section headers use the Mac's sentence case.
 - General: "Default browser" (when offered), "Links" (Open app links in), "Privacy" (Clear browsing data, Share
@@ -6679,19 +6739,12 @@ Custom theme (the Mac's custom profile theme on the phone, 2026-11-22):
   demo theme: three colours, intensity 0.8, Sand noise at 0.7, blur 0.5 and 225°. `-ArdiaSettingsPage theme` opens
   the editor.
 
-Site Settings (`SiteSettingsPage.swift`):
-- Until 2026-11-28, from the page menu's Site Settings it opened inside the page menu's own sheet, which grew to the large stop (#4529,
-  the `openSiteSettingsSheet` action): the sheet's content becomes Settings' navigation with Site Settings as its first
-  page, so it keeps Settings' inline title, Done button, 12 pt list top and grouped colours, and nothing is dismissed
-  first. It used to close the menu and then present the Settings sheet, which showed the page between the two (the
-  owner: Site Settings should come up straight from the menu). The page menu now opens its own card instead (the site first, then these same settings),
-  so this page is reached only from Settings › Site Settings, as a pushed page. `ExpoSettingsDone` is the one Done toolbar both use. Watch
-  `site_permissions_revoked`.
-- The page menu's Site Settings is not this page any more: it is the card described under "Page menu, Site Settings
-  and the deck menu", which carries the same settings below the site's own. Night Shade, Page Zoom and Desktop Site left the page menu for it (#4529). Night Shade and Page Zoom were already kept per site (the site
-  preferences' `nightShade` and `pageZoom`, over the global Night Shade default); Desktop Site still applies to the
-  tab. Page Zoom is one filled capsule of minus, percentage and plus in the label colour, as the page menu's was. Watch `page_menu_site_settings_opened` and the three `site_settings_*_changed`
-  counts.
+Site Settings:
+- Settings › Site settings opens the browser-wide settings. The page menu's Site Settings shows only the current
+  site's controls. See "Page menu, Site Settings and the deck menu".
+- Night Shade and Page Zoom are stored per site. Desktop Site applies to the tab. The browser-wide Night Shade
+  setting supplies the default. Watch `site_permissions_revoked`, `page_menu_site_settings_opened` and the three
+  `site_settings_*_changed` counts.
 - Toggles "Block Ads" ("hand.raised.fill", #FF5A5F), "Block Trackers" ("eyeglasses", #FFC829), "Block Cookie
   Banners" ("list.bullet.rectangle.portrait.fill", #FF901A); links "Filter Lists" (`LabeledContent` count,
   "line.3.horizontal.decrease", neutral) and "Trusted Sites" (count, "checkmark.shield.fill", #3EA82E).

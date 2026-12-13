@@ -33,6 +33,7 @@ pub enum MenuTarget {
     },
     Reload(TabId),
     SplitPane(TabId),
+    PaneToolbar(crate::content::toolbar_menus::PaneMenu),
     UrlBar(TabId, Option<ardia_state::omnibox::PasteAction>),
     Site(crate::site::menus::SiteMenu),
     LittleProfile,
@@ -164,6 +165,7 @@ pub enum Msg {
         toggle: bool,
         range: bool,
     },
+    PopOutTopApp(TabId),
     PickTabIntoGroup(TabId),
     OfferHoverFieldFocus(gpui::FocusHandle),
     ReturnHoverFieldFocus(gpui::FocusHandle),
@@ -178,6 +180,9 @@ pub enum Msg {
     ClearUnpinned,
     UndoClear,
     DismissToast(u64),
+    RestoreMenuFocus,
+    FocusPanePage,
+    EditPaneAddress,
     OpenCommandPanel {
         new_tab: bool,
         text: Option<String>,
@@ -257,6 +262,11 @@ pub enum FindMsg {
 }
 
 impl Msg {
+    pub const OPEN_COMMAND_BAR: Msg = Msg::OpenCommandPanel {
+        new_tab: false,
+        text: None,
+    };
+
     pub fn command(id: &'static str) -> Msg {
         Msg::Command(SharedString::new_static(id))
     }

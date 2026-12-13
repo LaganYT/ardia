@@ -1,3 +1,5 @@
+pub(super) mod click;
+
 use std::sync::Arc;
 
 use ardia_state::model::TileFolder;
@@ -448,12 +450,11 @@ pub(crate) fn letter_face(
     } else {
         tokens.quiet_text
     };
-    div()
+    crate::sidebar::tile_letters::letters_face(letters)
         .when(asleep && !active, |d| d.opacity(ASLEEP_LETTER))
         .text_size(px(size))
         .font_weight(FontWeight::MEDIUM)
         .text_color(look.p.text_tab.alpha(alpha))
-        .child(letters)
         .into_any_element()
 }
 
@@ -514,21 +515,6 @@ pub(crate) fn tile_glyph(
         )
         .children(mark)
         .into_any_element()
-}
-
-pub(crate) fn refresh_shown(tab: &Tab, shown: bool) -> Option<Msg> {
-    if hover_card::away_from_pin(tab) {
-        Some(Msg::Store(ardia_state::Action::ReturnToPinnedUrl {
-            tab: tab.id.clone(),
-        }))
-    } else if shown && !tab.live.loading && !tab.url.is_empty() {
-        Some(Msg::Reload {
-            tab: tab.id.clone(),
-            hard: false,
-        })
-    } else {
-        None
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -853,10 +839,11 @@ fn tile(
     let close_emit = c.emit.clone();
     let close_id = tab.id.clone();
     let drop_ctx = drops.clone();
-    let double_click = refresh_shown(tab, active);
+    let double_click = click::refresh_shown(tab, active);
+    let single_tile = folder_press.is_none();
     let defer_pick = (c.layout.peek.is_some()
         || crate::sidebar::tab_row::shows_another_split(c, &tab.id))
-        && folder_press.is_none();
+        && single_tile;
     let row = tile_face(
         row_id("tile", tab.id.as_str()),
         width,
@@ -890,6 +877,9 @@ fn tile(
             return;
         }
         hover_card::dismiss(&pick_key, window, cx);
+        if click::pop_out_press(event) {
+            return;
+        }
         let clicks = crate::click_chain::down(
             &crate::sidebar::tab_row::tab_press_target(&pick_id),
             event,
@@ -924,6 +914,9 @@ fn tile(
             window,
             cx,
         );
+    })
+    .when(single_tile, |tile| {
+        tile.on_click(click::pop_out_on_click(c, tab))
     })
     .when(defer_pick, |tile| {
         tile.on_click(crate::sidebar::tab_row::pick_on_click(c, tab))

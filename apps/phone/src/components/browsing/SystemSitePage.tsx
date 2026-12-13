@@ -3,17 +3,17 @@ import { Button, Form, HStack, Label, Section, Spacer, Toggle } from "@expo/ui/s
 import { accessibilityLabel, accessibilityValue, buttonStyle, disabled, foregroundStyle, monospacedDigit, navigationBarTitleDisplayMode, navigationTitle, tint } from "@expo/ui/swift-ui/modifiers";
 import { PERMISSION_NAMES, sortedPermissions, type PermissionKind } from "../../lib/sitePermissionNames";
 import { siteOrigin } from "../../lib/siteOrigin";
-import { openAllSiteSettings, resetSiteZoom, setDesktopSite, setNightShadeOn, siteSettingsZoomContext, stepSiteZoom } from "../../state/page/actions";
+import { resetSiteZoom, setBlockersOn, setDesktopSite, setNightShadeOn, siteSettingsZoomContext, stepSiteZoom } from "../../state/page/actions";
 import type { MenuModel } from "../../state/page/pageMenu";
 import { usePageUi } from "../../state/page/store";
 import { usePages } from "../../state/pages/store";
 import { revokeSiteAccess, useSitePermissions } from "../../state/settings/sitePermissions";
 import { useTab } from "../../state/tabs/hooks";
-import { ExpoSiteSettingsSections } from "../settings/ExpoSiteSettingsPage";
 import { THIS_SITE_FALLBACK, useThisSite } from "../settings/ThisSite";
 import { modifierList, PageZoomStepper, settingsSwitchStyle } from "../ui";
 import type { SFSymbolName } from "../ui/sfSymbolNames";
 import { useHeldSwitch } from "./heldSwitch";
+import { blockingWords } from "../../lib/sharedWords";
 
 const PRIMARY = { type: "hierarchical", style: "primary" } as const;
 const SECONDARY = { type: "hierarchical", style: "secondary" } as const;
@@ -61,7 +61,7 @@ function SitePermissions({ origin }: { origin: string }) {
   );
 }
 
-export function SystemSitePage({ token }: { token: number }) {
+export function SystemSitePage() {
   const site = useThisSite({ whileClosed: true });
   const isPrivate = useTab(site?.tabId ?? "")?.isPrivate ?? false;
   const siteOpening = usePageUi((ui) => ui.siteSettingsOpening);
@@ -71,13 +71,13 @@ export function SystemSitePage({ token }: { token: number }) {
     <Form modifiers={modifierList(navigationTitle(site?.host ?? THIS_SITE_FALLBACK), navigationBarTitleDisplayMode("inline"), tint(PlatformColor("systemBlue")))}>
       {model ? (
         <Section>
+          <SiteSwitch title={blockingWords.contentBlockers} systemImage={model.blockersEnabled ? "hand.raised" : "hand.raised.slash"} value={model.blockersEnabled} enabled={model.siteSwitches} onChange={setBlockersOn} />
           <SiteSwitch title="Night Shade" systemImage={model.nightShadeOn ? "moon.fill" : "moon"} value={model.nightShadeOn} enabled={model.siteSwitches} onChange={setNightShadeOn} />
           <ZoomRow model={model} context={zoomContext} />
           <SiteSwitch title="Desktop Site" systemImage="desktopcomputer" value={model.desktopSite} enabled={model.isWebPage} onChange={setDesktopSite} />
         </Section>
       ) : null}
       {site?.origin && !isPrivate ? <SitePermissions origin={site.origin} /> : null}
-      <ExpoSiteSettingsSections key={siteOpening} besideSite={Boolean(model)} openRoute={(route) => openAllSiteSettings(token, siteOpening, route)} />
     </Form>
   );
 }

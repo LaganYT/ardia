@@ -9,9 +9,8 @@ use ardia_shell::{
 use ardia_state::TabId;
 use ardia_state::docks::DockEdge;
 use gpui::{
-    AnyElement, App, Bounds, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathBuilder, Pixels,
-    Point, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div, point,
+    AnyElement, App, Bounds, Entity, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PathBuilder, Pixels, Point, SharedString, Subscription, Window, div, point,
     prelude::*, px, size,
 };
 use serde_json::json;
@@ -609,7 +608,7 @@ fn block(block: &Block, text: Hsla, muted: Hsla, code: Hsla, depth: usize) -> An
             .child(spans_text(spans))
             .into_any_element(),
         Block::Paragraph(spans) => div()
-            .text_size(px(13.0))
+            .text_size(px(crate::primitives::tokens::type_size::body()))
             .text_color(text)
             .child(spans_text(spans))
             .into_any_element(),
@@ -617,7 +616,7 @@ fn block(block: &Block, text: Hsla, muted: Hsla, code: Hsla, depth: usize) -> An
             .p(px(8.0))
             .rounded(px(6.0))
             .bg(code)
-            .text_size(px(12.0))
+            .text_size(px(crate::primitives::tokens::type_size::small()))
             .font_family("Menlo")
             .text_color(text)
             .child(SharedString::from(body.clone()))
@@ -636,7 +635,7 @@ fn block(block: &Block, text: Hsla, muted: Hsla, code: Hsla, depth: usize) -> An
                     .flex()
                     .gap(px(6.0))
                     .pl(px(12.0 * item.depth as f32))
-                    .text_size(px(13.0))
+                    .text_size(px(crate::primitives::tokens::type_size::body()))
                     .text_color(text)
                     .child(div().text_color(muted).child(SharedString::from(marker)))
                     .child(spans_text(&item.spans))
@@ -1264,6 +1263,7 @@ impl NativeWidget for ModalWidget {
             .prop_str("cancelLabel")
             .map(|label| clip(label, 64).to_owned());
         let destructive = cx.prop_bool("destructive").unwrap_or(false);
+        let body_size = px(crate::primitives::tokens::type_size::body());
         let text = color(&cx, "foreground", gpui::white());
         let muted = color(&cx, "muted", text.opacity(0.65));
         let card_bg = color(&cx, "elevated", gpui::black());
@@ -1292,7 +1292,7 @@ impl NativeWidget for ModalWidget {
                     .rounded(px(7.0))
                     .border_1()
                     .border_color(border)
-                    .text_size(px(13.0))
+                    .text_size(body_size)
                     .text_color(text)
                     .cursor_pointer()
                     .on_click(move |_, _, _| {
@@ -1308,7 +1308,7 @@ impl NativeWidget for ModalWidget {
                 .py(px(6.0))
                 .rounded(px(7.0))
                 .bg(confirm_bg)
-                .text_size(px(13.0))
+                .text_size(body_size)
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(confirm_fg)
                 .cursor_pointer()
@@ -1333,14 +1333,14 @@ impl NativeWidget for ModalWidget {
             .when(!title.is_empty(), |this| {
                 this.child(
                     div()
-                        .text_size(px(15.0))
+                        .text_size(px(crate::primitives::tokens::type_size::title()))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(text)
                         .child(title),
                 )
             })
             .when(!message.is_empty(), |this| {
-                this.child(div().text_size(px(13.0)).text_color(muted).child(message))
+                this.child(div().text_size(body_size).text_color(muted).child(message))
             })
             .children(cx.children)
             .child(actions);

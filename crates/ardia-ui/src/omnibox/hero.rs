@@ -273,7 +273,7 @@ impl BrowserWindowView {
                 if native {
                     let entries = crate::omnibox::view::add_menu_entries(&state, &self.window_id);
                     crate::popovers::context_menu::show_native(
-                        &self.host, &self.emit, &entries, window, cx,
+                        &self.host, &self.emit, None, &entries, window, cx,
                     );
                 }
                 self.panel.add_menu = if native { None } else { at };
@@ -432,7 +432,7 @@ impl BrowserWindowView {
             }
             Outcome::Command(id) => {
                 self.dismiss_bar(window, cx);
-                self.run_command(&id, window, cx);
+                super::organize::run_command(self, &id, window, cx);
             }
             Outcome::Switch { tab, .. } => {
                 self.dismiss_bar(window, cx);

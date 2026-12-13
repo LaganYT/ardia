@@ -20,6 +20,7 @@ mod splits;
 mod tab_hover;
 mod tab_motion;
 mod tab_status;
+mod theme_ink;
 mod top_apps;
 
 use fixtures::*;
@@ -411,6 +412,10 @@ pub fn main() {
         ),
         ("top-app-sign-in", top_apps::film_a_top_app_sent_to_sign_in),
         (
+            "top-app-letter-sign-in",
+            top_apps::film_a_letter_top_app_sent_to_sign_in,
+        ),
+        (
             "top-app-split",
             splits::film_a_top_app_dragged_into_split_view,
         ),
@@ -432,6 +437,14 @@ pub fn main() {
             sidebar::shoot_the_selected_row_resting_and_lifted_in_dark_green,
         ),
         ("tab-hover-cards", tab_hover::shoot_the_tab_hover_cards),
+        (
+            "theme-menu-hover",
+            theme_ink::film_menu_hover_under_a_theme_file,
+        ),
+        (
+            "theme-find",
+            theme_ink::film_little_ardia_find_under_a_theme_file,
+        ),
         ("handoff-card", handoff::shoot_the_handoff_card),
         ("handoff-pill", handoff::shoot_the_handoff_pill),
         ("agent-mark", handoff::shoot_the_agent_mark),

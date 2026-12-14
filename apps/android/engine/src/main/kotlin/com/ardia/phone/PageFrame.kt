@@ -36,7 +36,10 @@ class PageFrame(context: Context) : FrameLayout(context) {
     var page: Page?
         get() = gestures.page
         set(value) {
-            if (gestures.page !== value) gestures.page = value
+            if (gestures.page !== value) {
+                if (gestures.page != null) gestures.detach()
+                gestures.page = value
+            }
             watchLogins()
         }
 
@@ -50,12 +53,6 @@ class PageFrame(context: Context) : FrameLayout(context) {
         get() = gestures.pullToRefresh
         set(value) {
             gestures.pullToRefresh = value
-        }
-
-    var loginChipBottomRoomDp: Int
-        get() = fillChip.bottomRoomDp
-        set(value) {
-            fillChip.bottomRoomDp = value
         }
 
     var onSwipedPastBack: (() -> Unit)? = null

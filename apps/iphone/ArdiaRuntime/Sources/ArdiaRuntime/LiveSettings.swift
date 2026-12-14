@@ -39,6 +39,8 @@ public final class LiveSettings: SettingsServices {
   public private(set) var listRefusal: String?
   public var offers: SettingsOffers
   public var notifications = NotificationsState()
+  public let themes: (any ThemeMaker)? = LiveThemeMaker()
+  @ObservationIgnored public var macTheme: (Bool) -> SavedTheme? = { _ in nil }
 
   @ObservationIgnored private let runtime: CoreRuntime
   @ObservationIgnored private let coordinator: SyncCoordinator
@@ -257,10 +259,7 @@ public final class LiveSettings: SettingsServices {
   public private(set) var appIcon = AppIcon(alternateName: UIApplication.shared.alternateIconName)
 
   public var appVersion: String {
-    let info = Bundle.main.infoDictionary
-    let version = info?["CFBundleShortVersionString"] as? String ?? "0"
-    let build = info?["CFBundleVersion"] as? String ?? "0"
-    return "\(version) (\(build))"
+    AppVersionLabel.current()
   }
 
   public func checkPhrase(_ text: String) -> PhraseStatus {

@@ -9,7 +9,6 @@ struct LibraryView: View {
   @State private var path = NavigationPath()
   @State private var confirmingDeleteDownloads = false
   @State private var downloadsVersion = 0
-  @State private var isEmpty = false
   @State private var hasFiles = false
   @State private var width: CGFloat = 0
 
@@ -23,12 +22,12 @@ struct LibraryView: View {
   }
 
   var body: some View {
-    let empty = isEmpty && path.isEmpty
     NavigationStack(path: $path) {
       Group {
         switch section {
         case .history: HistoryList()
         case .bookmarks: BookmarksList(parent: nil, title: nil)
+        case .readingList: ReadingListView()
         case .downloads: DownloadsList(version: downloadsVersion)
         }
       }
@@ -61,7 +60,6 @@ struct LibraryView: View {
             .fontWeight(.semibold)
         }
       }
-      .onPreferenceChange(LibraryEmptyKey.self) { isEmpty = $0 }
       .onPreferenceChange(LibraryHasFilesKey.self) { hasFiles = $0 }
       .confirmationDialog("Delete All Downloads?", isPresented: $confirmingDeleteDownloads, titleVisibility: .visible) {
         Button("Delete All", role: .destructive, action: deleteAllDownloads)
@@ -74,7 +72,7 @@ struct LibraryView: View {
     } action: { newWidth in
       width = newWidth
     }
-    .presentationDetents(empty ? [.medium] : [.large])
+    .presentationDetents([.large])
   }
 
   private func deleteAllDownloads() {
@@ -92,6 +90,7 @@ extension LibrarySection {
     switch self {
     case .history: String(localized: "History")
     case .bookmarks: String(localized: "Bookmarks")
+    case .readingList: String(localized: "Reading List")
     case .downloads: String(localized: "Downloads")
     }
   }
@@ -100,16 +99,9 @@ extension LibrarySection {
     switch self {
     case .history: "clock"
     case .bookmarks: "book"
+    case .readingList: "eyeglasses"
     case .downloads: "arrow.down.circle"
     }
-  }
-}
-
-struct LibraryEmptyKey: PreferenceKey {
-  static let defaultValue = false
-
-  static func reduce(value: inout Bool, nextValue: () -> Bool) {
-    value = value || nextValue()
   }
 }
 

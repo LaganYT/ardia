@@ -36,8 +36,11 @@ use crate::engine_api::{
     ARDIA_ENGINE_SURFACE_X11, ArdiaEngineWindowSurface, resolve_wayland_shell,
 };
 
+mod host_info;
 #[path = "desktop_ops.rs"]
 mod ops;
+#[path = "desktop_window_flags.rs"]
+mod window_flags;
 
 pub type Done = Box<dyn FnOnce(EngineResult<Value>) + Send>;
 
@@ -89,13 +92,34 @@ pub trait DesktopTransport: Send + Sync + 'static {
     fn backend(&self) -> EngineBackend;
     fn has_host_calls(&self) -> bool;
     fn host_call(&self, verb: &str, args: &Value, window: u64, done: Done);
-    fn engine_call(&self, name: &ServiceName, profile: &str, args: ServiceArgs) -> Reply<Value>;
+    fn service_dispatch(&self) -> EngineResult<(u64, AcEngineDispatch)> {
+        Err(EngineError::Unsupported("dispatch engine services"))
+    }
+    fn engine_call(&self, name: &ServiceName, profile: &str, args: ServiceArgs) -> Reply<Value> {
+        match self.service_dispatch() {
+            Ok((owner, dispatch)) => {
+                abi::call_service_for(owner, ServiceRoute::Dispatch(dispatch), name, profile, args)
+            }
+            Err(error) => Reply::err(error),
+        }
+    }
     fn engine_call_secret(
         &self,
         name: &ServiceName,
         profile: &str,
         args: ServiceArgs,
-    ) -> Reply<SecretValue>;
+    ) -> Reply<SecretValue> {
+        match self.service_dispatch() {
+            Ok((owner, dispatch)) => abi::call_service_secret_for(
+                owner,
+                ServiceRoute::Dispatch(dispatch),
+                name,
+                profile,
+                args,
+            ),
+            Err(error) => Reply::err(error),
+        }
+    }
     fn install_sink(&self, sink: Sink) -> EngineResult<()>;
     fn remove_sink(&self) {}
     fn install_questions(&self, _questions: Questions) {}
@@ -513,43 +537,14 @@ impl DesktopTransport for ApiTransport {
         );
     }
 
-    fn engine_call(&self, name: &ServiceName, profile: &str, args: ServiceArgs) -> Reply<Value> {
-        if let Err(error) = self.usable() {
-            return Reply::err(error);
-        }
-        abi::call_service_for(
+    fn service_dispatch(&self) -> EngineResult<(u64, AcEngineDispatch)> {
+        self.usable()?;
+        Ok((
             self.instance,
-            ServiceRoute::Dispatch(
-                self.api
-                    .engine_call
-                    .expect("checked when the table was accepted"),
-            ),
-            name,
-            profile,
-            args,
-        )
-    }
-
-    fn engine_call_secret(
-        &self,
-        name: &ServiceName,
-        profile: &str,
-        args: ServiceArgs,
-    ) -> Reply<SecretValue> {
-        if let Err(error) = self.usable() {
-            return Reply::err(error);
-        }
-        abi::call_service_secret_for(
-            self.instance,
-            ServiceRoute::Dispatch(
-                self.api
-                    .engine_call
-                    .expect("checked when the table was accepted"),
-            ),
-            name,
-            profile,
-            args,
-        )
+            self.api
+                .engine_call
+                .expect("checked when the table was accepted"),
+        ))
     }
 
     fn install_sink(&self, sink: Sink) -> EngineResult<()> {
@@ -716,35 +711,9 @@ impl DesktopTransport for ServiceTransport {
         )))
     }
 
-    fn engine_call(&self, name: &ServiceName, profile: &str, args: ServiceArgs) -> Reply<Value> {
-        if let Err(error) = self.link.check() {
-            return Reply::err(error);
-        }
-        abi::call_service_for(
-            self.instance,
-            ServiceRoute::Dispatch(self.dispatch),
-            name,
-            profile,
-            args,
-        )
-    }
-
-    fn engine_call_secret(
-        &self,
-        name: &ServiceName,
-        profile: &str,
-        args: ServiceArgs,
-    ) -> Reply<SecretValue> {
-        if let Err(error) = self.link.check() {
-            return Reply::err(error);
-        }
-        abi::call_service_secret_for(
-            self.instance,
-            ServiceRoute::Dispatch(self.dispatch),
-            name,
-            profile,
-            args,
-        )
+    fn service_dispatch(&self) -> EngineResult<(u64, AcEngineDispatch)> {
+        self.link.check()?;
+        Ok((self.instance, self.dispatch))
     }
 
     fn install_sink(&self, sink: Sink) -> EngineResult<()> {
@@ -821,7 +790,7 @@ struct DesktopWindow {
     content: Option<Rect>,
     attached: bool,
     hidden: bool,
-    internal: bool,
+    flags: window_flags::WindowFlags,
 }
 
 #[derive(Default)]
@@ -1740,6 +1709,7 @@ enum Teardown {
 pub struct DesktopEngine<T: DesktopTransport> {
     shared: Arc<DesktopShared>,
     transport: Arc<T>,
+    tab_containers: host_info::CapabilityCache,
     owner: ThreadId,
     _stays_on_its_thread: PhantomData<MutexGuard<'static, ()>>,
 }
@@ -1843,6 +1813,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         Ok(Self {
             shared,
             transport: Arc::new(transport),
+            tab_containers: host_info::CapabilityCache::new(),
             owner: std::thread::current().id(),
             _stays_on_its_thread: PhantomData,
         })
@@ -1865,7 +1836,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
     }
 
     pub fn host_launch_args(&self) -> Option<Vec<String>> {
-        let info = self.sync("host.info", json!({}), 0).ok()?;
+        let info = self.host_info().ok()?;
         let args: Vec<String> = info
             .get("launchArgs")?
             .as_array()?
@@ -1876,7 +1847,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
     }
 
     pub fn host_user_data_dir(&self) -> Option<String> {
-        let info = self.sync("host.info", json!({}), 0).ok()?;
+        let info = self.host_info().ok()?;
         info.get("userDataDir")
             .and_then(Value::as_str)
             .filter(|dir| !dir.is_empty())
@@ -1900,6 +1871,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             }
         }
         self.transport.abandon_host_calls();
+        self.tab_containers.set(None);
         self.transport.stop();
         self.shared.bus.close();
     }
@@ -2013,7 +1985,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
                 content: None,
                 attached: false,
                 hidden: false,
-                internal: false,
+                flags: window_flags::WindowFlags::default(),
             },
         );
         Ok(id)
@@ -2133,23 +2105,6 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         self.transport
             .host_call(verb, &args, window, Box::new(log_failure(verb)));
         Ok(())
-    }
-
-    fn require_tab_containers(&self, container: Option<&str>) -> EngineResult<()> {
-        let Some(container) = container else {
-            return Ok(());
-        };
-        if !crate::types::valid_container_id(container) {
-            return Err(EngineError::bad_argument("that is not a container id"));
-        }
-        let info = self.sync("host.info", json!({}), 0)?;
-        if info.get("tabContainers").and_then(Value::as_bool) == Some(true) {
-            Ok(())
-        } else {
-            Err(EngineError::Unsupported(
-                "tab containers with this engine host",
-            ))
-        }
     }
 
     fn sync(&self, verb: &str, args: Value, window: u64) -> EngineResult<Value> {
@@ -2425,6 +2380,24 @@ fn log_failure(verb: &str) -> impl FnOnce(EngineResult<Value>) + Send + 'static 
     }
 }
 
+fn media_command_args(json: &str) -> Option<Value> {
+    let payload: Value = serde_json::from_str(json).ok()?;
+    let action = payload.get("action")?.as_str()?;
+    if action.is_empty() {
+        return None;
+    }
+    let mut args = serde_json::Map::new();
+    args.insert("action".into(), json!(action));
+    if let Some(seconds) = payload
+        .get("seconds")
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite())
+    {
+        args.insert("seconds".into(), json!(seconds));
+    }
+    Some(Value::Object(args))
+}
+
 fn tab_method(command: &TabCommand) -> Option<(&'static str, Value)> {
     Some(match command {
         TabCommand::LoadUrl {
@@ -2447,6 +2420,11 @@ fn tab_method(command: &TabCommand) -> Option<(&'static str, Value)> {
         TabCommand::ZoomStep { direction } => ("zoomStep", json!({ "direction": direction })),
         TabCommand::ExecuteJavaScript { code, frame: None } => {
             ("executeJavaScript", json!({ "code": code }))
+        }
+        TabCommand::CallPage { kind, json } | TabCommand::CallFrame { kind, json, .. }
+            if kind == "media" =>
+        {
+            ("mediaCommand", media_command_args(json)?)
         }
         TabCommand::ShowDevTools => ("showDevTools", json!({})),
         TabCommand::ShowDevToolsPanel { panel } => ("showDevTools", json!({ "panel": panel })),
@@ -2478,7 +2456,8 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         Ok(WindowInfo {
             active_profile: entry.active_profile,
             visible: !entry.hidden,
-            internal: entry.internal,
+            internal: entry.flags.internal(),
+            automation: entry.flags.automation(),
             window_number: entry.native as i64,
             ..WindowInfo::default()
         })
@@ -2730,7 +2709,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         match query {
             EngineQuery::ChromiumVersion | EngineQuery::KeepAliveState => {
                 self.require_host("describe the engine")?;
-                let info = self.sync("host.info", json!({}), 0)?;
+                let info = self.host_info()?;
                 let fields: &[&str] = if query == EngineQuery::ChromiumVersion {
                     &["chromiumVersion", "chromium"]
                 } else {
@@ -3016,23 +2995,12 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
             WindowCommand::PrepareProfile { profile } => {
                 self.shared.state.lock().profile(profile).map(|_| ())
             }
-            WindowCommand::SetInternal { on } => {
-                let hidden = self.shared.state.lock().window(window)?.hidden;
-                if !hidden || self.transport.speaks_v2() {
-                    self.window_op_command(window, WindowCommand::SetInternal { on })?;
-                }
-                self.shared
-                    .state
-                    .lock()
-                    .windows
-                    .get_mut(&window)
-                    .ok_or(EngineError::UnknownWindow(window))?
-                    .internal = on;
-                Ok(())
+            command @ (WindowCommand::SetInternal { .. } | WindowCommand::SetAutomation { .. }) => {
+                self.set_window_flag(window, command)
             }
-            command @ (WindowCommand::ShowInactive
-            | WindowCommand::SetActedFullScreen { .. }
-            | WindowCommand::SetAutomation { .. }) => self.window_op_command(window, command),
+            command @ (WindowCommand::ShowInactive | WindowCommand::SetActedFullScreen { .. }) => {
+                self.window_op_command(window, command)
+            }
         }
     }
 
@@ -3415,6 +3383,25 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                 self.transport
                     .engine_call(&name, service_profile(profile_dir), args)
             }
+            Err(error) => Reply::err(error),
+        }
+    }
+
+    fn call_service_raw(&self, name: &str, profile_dir: &str, args_json: &str) -> Reply<Vec<u8>> {
+        let prepared = (|| {
+            self.on_owner()?;
+            let name = ServiceName::new(name)?;
+            let args = ServiceArgs::json(args_json)?;
+            Ok::<_, EngineError>((self.transport.service_dispatch()?, name, args))
+        })();
+        match prepared {
+            Ok(((owner, dispatch), name, args)) => abi::call_service_for(
+                owner,
+                ServiceRoute::Dispatch(dispatch),
+                &name,
+                service_profile(profile_dir),
+                args,
+            ),
             Err(error) => Reply::err(error),
         }
     }
@@ -3882,6 +3869,43 @@ mod tests {
         assert_eq!(verb, "tab.create");
         assert_eq!(args["container"], "ctr-test");
         assert_eq!(args["profile"], "");
+    }
+
+    #[test]
+    fn container_support_is_retried_after_failure_and_reused_until_stop() {
+        let (engine, host, window, profile) = desktop();
+        host.bad_replies.lock().push("host.info".into());
+        assert!(matches!(
+            container_tab(&engine, window, profile),
+            Err(EngineError::BadReply(_))
+        ));
+        host.replies
+            .lock()
+            .insert("host.info:".into(), json!({ "tabContainers": true }));
+        container_tab(&engine, window, profile).unwrap();
+        container_tab(&engine, window, profile).unwrap();
+        assert_eq!(
+            host.calls
+                .lock()
+                .iter()
+                .filter(|(verb, _, _)| verb == "host.info")
+                .count(),
+            2
+        );
+        engine.stop();
+        host.replies.lock().remove("host.info:");
+        assert!(matches!(
+            engine.require_tab_containers(Some("ctr-test")),
+            Err(EngineError::Unsupported(_))
+        ));
+        assert_eq!(
+            host.calls
+                .lock()
+                .iter()
+                .filter(|(verb, _, _)| verb == "host.info")
+                .count(),
+            3
+        );
     }
 
     #[test]
@@ -5236,6 +5260,52 @@ mod tests {
             Err(EngineError::Unsupported(_))
         ));
         assert!(!engine.window_info(app_window).unwrap().internal);
+        assert!(host.calls.lock().is_empty());
+    }
+
+    #[test]
+    fn a_hidden_window_on_a_v1_engine_keeps_its_automation_flag_without_the_host() {
+        let (engine, host, hidden, _) = with_hidden_page();
+        assert!(!engine.window_info(hidden).unwrap().automation);
+        for on in [true, false, true] {
+            engine
+                .window_command(hidden, WindowCommand::SetAutomation { on })
+                .unwrap();
+            assert_eq!(engine.window_info(hidden).unwrap().automation, on);
+        }
+        assert!(host.calls.lock().is_empty(), "a v1 host has no window.op");
+    }
+
+    #[test]
+    fn a_v2_engine_hears_set_automation_and_a_refusal_keeps_the_last_value() {
+        let (engine, host, hidden, _) = with_hidden_page();
+        *host.v2.lock() = true;
+        for on in [true, false] {
+            engine
+                .window_command(hidden, WindowCommand::SetAutomation { on })
+                .unwrap();
+            let (verb, args, native) = host.calls.lock().last().cloned().unwrap();
+            assert_eq!((verb.as_str(), native), ("window.op", 0x9000));
+            assert_eq!(args, json!({ "op": "setAutomation", "on": on }));
+            assert_eq!(engine.window_info(hidden).unwrap().automation, on);
+        }
+        host.refuse.lock().push("window.op".into());
+        assert!(
+            engine
+                .window_command(hidden, WindowCommand::SetAutomation { on: true })
+                .is_err()
+        );
+        assert!(!engine.window_info(hidden).unwrap().automation);
+    }
+
+    #[test]
+    fn an_app_window_on_a_v1_engine_still_refuses_set_automation() {
+        let (engine, host, app_window, _) = desktop();
+        assert!(matches!(
+            engine.window_command(app_window, WindowCommand::SetAutomation { on: true }),
+            Err(EngineError::Unsupported(_))
+        ));
+        assert!(!engine.window_info(app_window).unwrap().automation);
         assert!(host.calls.lock().is_empty());
     }
 
@@ -6713,6 +6783,7 @@ mod tests {
     }
     static HIDDEN_CALLS: LazyLock<Mutex<Vec<String>>> = LazyLock::new(|| Mutex::new(Vec::new()));
     static HIDDEN_PARENT_ANSWER: Mutex<&str> = Mutex::new("{\"window\":\"4611686018427387904\"}");
+    static SET_AUTOMATION_ANSWER: Mutex<&str> = Mutex::new("{\"ok\":true}");
 
     unsafe extern "C" fn linux_host(
         verb: *const c_char,
@@ -6726,6 +6797,7 @@ mod tests {
         HIDDEN_CALLS.lock().push(format!("{verb} {args} {window}"));
         let answer = match verb.as_str() {
             "window.hidden" => *HIDDEN_PARENT_ANSWER.lock(),
+            "window.op" if args.contains("\"setAutomation\"") => *SET_AUTOMATION_ANSWER.lock(),
             "tab.create" => "{\"tab\":7}",
             "tab.call" => "{\"result\":\"{\\\"n\\\":2}\"}",
             _ => "{\"ok\":true}",
@@ -6736,6 +6808,7 @@ mod tests {
 
     fn linux_engine(hidden_parent_answer: &'static str) -> DesktopEngine<ApiTransport> {
         *HIDDEN_PARENT_ANSWER.lock() = hidden_parent_answer;
+        *SET_AUTOMATION_ANSWER.lock() = "{\"ok\":true}";
         HIDDEN_CALLS.lock().clear();
         let table = Box::leak(Box::new(ArdiaEngineApi {
             version: ARDIA_ENGINE_API_VERSION,
@@ -6879,6 +6952,54 @@ mod tests {
             matches!((closed, released), (Some(closed), Some(released)) if closed < released),
             "stopping closes the page, then releases its parent: {calls:?}"
         );
+    }
+
+    #[test]
+    fn a_linux_hidden_parent_handles_set_automation_on_current_and_older_hosts() {
+        let _attached = ATTACHING.lock();
+        let engine = linux_engine("{\"window\":\"4611686018427387904\"}");
+        let app_window = engine
+            .attach_window(NativeWindowHandle(0x0420_0001 as *mut c_void))
+            .unwrap();
+        let hidden = engine
+            .create_window(Rect::new(0.0, 0.0, 400.0, 300.0))
+            .unwrap();
+        let parent = FIRST_HIDDEN_PARENT;
+        assert_eq!(
+            engine.window_command(hidden, WindowCommand::SetAutomation { on: true }),
+            Ok(())
+        );
+        assert!(engine.window_info(hidden).unwrap().automation);
+        assert_eq!(
+            HIDDEN_CALLS.lock().last().unwrap(),
+            &format!(
+                "window.op {} {parent}",
+                json!({ "op": "setAutomation", "on": true })
+            )
+        );
+        *SET_AUTOMATION_ANSWER.lock() = "{\"error\":\"unsupported\"}";
+        assert_eq!(
+            engine.window_command(hidden, WindowCommand::SetAutomation { on: false }),
+            Ok(()),
+            "an older Linux engine that answers unsupported to setAutomation still lets hidden off-screen windows configure"
+        );
+        assert!(!engine.window_info(hidden).unwrap().automation);
+        assert!(
+            matches!(
+                engine.window_command(app_window, WindowCommand::SetAutomation { on: true }),
+                Err(EngineError::Unsupported(_))
+            ),
+            "a regular app window still reports unsupported when the host refuses setAutomation"
+        );
+        *SET_AUTOMATION_ANSWER.lock() = "{\"error\":\"denied\"}";
+        assert!(
+            matches!(
+                engine.window_command(hidden, WindowCommand::SetAutomation { on: true }),
+                Err(EngineError::Service { .. })
+            ),
+            "a real failure from the host still fails and keeps the last value"
+        );
+        assert!(!engine.window_info(hidden).unwrap().automation);
     }
 
     #[test]
@@ -7233,5 +7354,38 @@ mod tests {
                 "expected BadArgument for {invalid:?}"
             );
         }
+    }
+
+    #[test]
+    fn media_page_calls_route_to_desktop_media_command() {
+        assert_eq!(
+            tab_method(&TabCommand::CallPage {
+                kind: "media".into(),
+                json: r#"{"action":"rate","seconds":1.5}"#.into(),
+            }),
+            Some(("mediaCommand", json!({ "action": "rate", "seconds": 1.5 })))
+        );
+        assert_eq!(
+            tab_method(&TabCommand::CallFrame {
+                frame: "1:2".into(),
+                kind: "media".into(),
+                json: r#"{"action":"rate","seconds":2}"#.into(),
+            }),
+            Some(("mediaCommand", json!({ "action": "rate", "seconds": 2.0 })))
+        );
+        assert_eq!(
+            tab_method(&TabCommand::CallPage {
+                kind: "media".into(),
+                json: r#"{"action":"rate","seconds":null}"#.into(),
+            }),
+            Some(("mediaCommand", json!({ "action": "rate" })))
+        );
+        assert_eq!(
+            tab_method(&TabCommand::CallPage {
+                kind: "theme".into(),
+                json: "{}".into(),
+            }),
+            None
+        );
     }
 }

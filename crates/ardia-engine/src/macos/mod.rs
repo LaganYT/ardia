@@ -279,6 +279,25 @@ pub(crate) fn submit_async<T: Send + 'static>(
     decode: impl FnOnce(Completion) -> EngineResult<T> + Send + 'static,
     gone: impl FnOnce() -> EngineError,
 ) -> Reply<T> {
+    submit_async_with_latency(submit, request, decode, gone, true)
+}
+
+fn submit_async_untracked<T: Send + 'static>(
+    submit: impl FnOnce(*const c_char, u64) -> ffi::Status,
+    request: &impl Serialize,
+    decode: impl FnOnce(Completion) -> EngineResult<T> + Send + 'static,
+    gone: impl FnOnce() -> EngineError,
+) -> Reply<T> {
+    submit_async_with_latency(submit, request, decode, gone, false)
+}
+
+fn submit_async_with_latency<T: Send + 'static>(
+    submit: impl FnOnce(*const c_char, u64) -> ffi::Status,
+    request: &impl Serialize,
+    decode: impl FnOnce(Completion) -> EngineResult<T> + Send + 'static,
+    gone: impl FnOnce() -> EngineError,
+    track_latency: bool,
+) -> Reply<T> {
     let text = match serde_json::to_string(request) {
         Ok(text) => text,
         Err(error) => return Reply::err(EngineError::bad_argument(error.to_string())),
@@ -287,7 +306,7 @@ pub(crate) fn submit_async<T: Send + 'static>(
         Ok(encoded) => encoded,
         Err(error) => return Reply::err(error),
     };
-    let (id, reply) = REQUESTS.register_reply(decode);
+    let (id, reply) = REQUESTS.register_reply_with_latency(0, decode, track_latency);
     let status = submit(encoded.as_ptr(), id);
     if status != ffi::OK {
         REQUESTS.withdraw(id);
@@ -609,6 +628,25 @@ impl MacEngine {
             .lock()
             .entry(name.clone())
             .or_insert_with(|| self.library.service(name))
+    }
+
+    fn service<T: abi::ServiceReply>(
+        &self,
+        name: &str,
+        profile_dir: &str,
+        args_json: &str,
+    ) -> Reply<T> {
+        let prepared = (|| {
+            self.require_main()?;
+            self.require_started()?;
+            let name = ServiceName::new(name)?;
+            let args = ServiceArgs::json(args_json)?;
+            Ok::<_, EngineError>((self.route(&name)?, name, args))
+        })();
+        match prepared {
+            Ok((route, name, args)) => abi::call_service_for(0, route, &name, profile_dir, args),
+            Err(error) => Reply::err(error),
+        }
     }
 
     fn route(&self, name: &ServiceName) -> EngineResult<ServiceRoute> {
@@ -1472,17 +1510,11 @@ impl BrowserEngine for MacEngine {
     }
 
     fn call_service(&self, name: &str, profile_dir: &str, args_json: &str) -> Reply<Value> {
-        let prepared = (|| {
-            self.require_main()?;
-            self.require_started()?;
-            let name = ServiceName::new(name)?;
-            let args = ServiceArgs::json(args_json)?;
-            Ok::<_, EngineError>((self.route(&name)?, name, args))
-        })();
-        match prepared {
-            Ok((route, name, args)) => abi::call_service(route, &name, profile_dir, args),
-            Err(error) => Reply::err(error),
-        }
+        self.service(name, profile_dir, args_json)
+    }
+
+    fn call_service_raw(&self, name: &str, profile_dir: &str, args_json: &str) -> Reply<Vec<u8>> {
+        self.service(name, profile_dir, args_json)
     }
 
     fn call_service_secret(

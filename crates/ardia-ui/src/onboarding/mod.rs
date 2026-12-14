@@ -264,8 +264,6 @@ impl OnboardingWindowView {
             now,
         );
         view.backdrop.apply(window, now);
-        view.backdrop
-            .place_lights(traffic_light_origin(lights::SETTINGS_CENTER), window);
         window.focus(&view.focus, cx);
         view
     }
@@ -887,12 +885,11 @@ impl OnboardingWindowView {
         let set_default = extras.set_default.unwrap_or(true);
         let trial = !self.flow.redo && extras.trial.unwrap_or(false);
         let dock = extras.dock.unwrap_or(true);
-        let login = extras.login.unwrap_or(self.system.login_enabled);
         let wants_default = !self.system.is_default && (set_default || trial);
         self.host.apply_onboarding_system(OnboardingSystemChoice {
             set_default: wants_default,
             trial: wants_default && !set_default,
-            login,
+            login: extras.login,
             dock: dock && self.system.dock_available && !self.system.in_dock,
         });
         if !wants_default {
@@ -1428,6 +1425,8 @@ impl OnboardingWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        self.backdrop
+            .place_lights(traffic_light_origin(lights::SETTINGS_CENTER), window);
         self.backdrop.fit(&self.look, window);
         let now = crate::sidebar::motion_clock::now();
         if self.backdrop.apply(window, now) {

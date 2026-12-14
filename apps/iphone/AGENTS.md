@@ -32,17 +32,25 @@ errors, iOS 26 minimum, iPhone only.
 - `ArdiaUI/`: a local Swift package with one module per feature. It builds for iOS and macOS, so most tests run with
   `swift test`.
   - `ArdiaDesign`: tokens, glass, motion, haptics, components, the cross-module contracts in `Contracts/` and
-    `Identity/AppIdentity.swift`.
+    `Identity/AppIdentity.swift`. It follows the desktop design system from #9328: 12 `SemanticColor` roles with
+    `SemanticPair` contrast floors, five `CornerTier`s, a `TextRole` scale (`.textRole(_:)`), `ArdiaButtonStyle`
+    kinds and a shared `.loading(_:)` busy state. `DesignTokenGuardTests` rejects raw colors and token radii outside
+    `ArdiaDesign`, and ratchets raw `.system(size:)` fonts and hand-built controls (`onTapGesture`, plain button
+    styles) against a per-file baseline that may only shrink.
   - `ArdiaShell`: `AppModel`, routes, the root view, toasts, link intake and the `CoreServices` protocol.
   - `ArdiaSystem`: App Group paths, outbox, share sheet views, widgets data, Spotlight, quick actions and debug screens.
   - `ArdiaIntegration`: the intent router, app link signer, Spotlight tab indexer and quick actions wiring.
   - `ArdiaWeb`: `WebTab` (one WKWebView per tab), navigation policy, page scripts, downloads, passwords, reader,
-    summaries and tab snapshot storage.
+    summaries and tab snapshot storage. `Overlays/` holds the page views every browsing surface shows: the failure
+    view, the request alerts, the password save banner and fill pill, and the summary stage.
   - `ArdiaBrowsing`: the browsing screen, its bar, gestures, overlays and reader root.
+  - `ArdiaDuo`: the iPhone Duo surfaces. The wide and half-folded layouts (page card, toolbar, sidebar and its
+    panel) and the open Duo's tab rail in the status strip. `ScreenSpace`, `ScreenLayout`, `DuoCanvas`, the hinge and
+    division probes and `DuoMetrics` live in `ArdiaDesign/Screen` because search and the app read them too.
   - `ArdiaSearch`: the search stage, field, rows and voice.
   - `ArdiaStart`, `ArdiaDeck`, `ArdiaLibrary`, `ArdiaPageMenu`, `ArdiaSettings`, `ArdiaOnboarding`: one screen each.
-  - Feature modules depend only on `ArdiaDesign` and `ArdiaShell`. Only two more edges exist: `ArdiaBrowsing` to
-    `ArdiaWeb`, and `ArdiaWeb` to `ArdiaSystem`. `ArdiaSystem` depends on `ArdiaDesign` for `AppIdentity`. Anything
+  - Feature modules depend only on `ArdiaDesign` and `ArdiaShell`. Only three more edges exist: `ArdiaBrowsing` and
+    `ArdiaDuo` to `ArdiaWeb`, and `ArdiaWeb` to `ArdiaSystem`. `ArdiaSystem` depends on `ArdiaDesign` for `AppIdentity`. Anything
     else goes through a contract.
 - `ArdiaRuntime/`: an iOS-only package that implements the `ArdiaUI` protocols on top of the Rust core
   (`Live*Source`, `LiveServices`, `CoreRuntime`, `SyncCoordinator`, `KeychainItem`, `CorePaths`, the legacy import
@@ -162,6 +170,10 @@ Sync
 UI
 - WKWebView, one per tab, hosted through UIKit in `ArdiaWeb/Host`. Unloaded tabs keep their interaction state and a
   snapshot.
+- On any screen with a side safe area (the closed Duo's strip, and every iPhone on its side beside the camera) the
+  page lays out inside the safe area and draws its background and overflow into the margin, as Safari does (#4640).
+  `PageSideInsets` switches the scroll view to `.always` only there and takes the safe top and bottom back out of
+  `contentInset`, so the top and bottom stay where they were. Upright iPhones keep `.never`.
 - The search morph is the system Liquid Glass morph (`glassEffectID` in a `GlassEffectContainer`). The UIKit
   SearchStage animation was not ported.
 - Glass Clarity is a slider from Frosted (0) to Clear (1) in hundredths, like Expo, and the stored value is kept as is.
@@ -170,6 +182,21 @@ UI
   Transparency disables the slider and drops the veil.
 - The paste row detects clipboard patterns without reading them and reads only on tap, so no paste banner appears.
 - Archive Inactive Tabs defaults to Never.
+- Leaving Ardia floats only a video playing full screen (video or element full screen). WebKit does that itself: its
+  AVKit player exists only in full screen or full-screen standby, and it always lets AVKit start Picture in Picture on
+  entering the background. An inline video has no such player, and asking it to float from the resign-active or
+  scene-phase change races iOS (cancelled and paused, or a stuck mode with no window; #4845, #9637). Don't retry
+  that. With Keep Playing off, leaving spares full-screen videos and pauses whatever hasn't floated 1.5 s later
+  (`MediaDeparture`).
+- Hide Distracting Items (#8667) runs `ElementZapScript` in its own content world. The page reports the tapped
+  element's selector chain up to the child of `body`; Swift owns the Wider/Narrower ladder, the undo stack and
+  persistence (`HiddenElementStore`, backed by the core's `hidden_elements` table). Selectors are ASCII, at most 512
+  bytes and never contain braces, `;`, `<`, `>`, a backslash, a backtick, `@` or comment markers (`ElementZapSelector`, matching
+  `ardia-mobile-store`). Hiding injects one `<style>`; when page CSP drops it, matches get an important inline
+  `display: none` and `data-ardia-zapped`. Private tabs apply saved rules but never write or clear them. Duo layouts
+  leave the row out until the Duo surfaces host the zap bar. Hide, Undo and Show Hidden Items write through one serial
+  chain per tab (`zapWrites`); the navigation read waits for it and rereads when an edit lands meanwhile, and a failed
+  read (`nil`) keeps the current selectors.
 
 Security (every external input is untrusted)
 - Every URL from typing, pasting, links, intents, widgets, extensions or sync goes through `validate_external_url`
@@ -205,12 +232,18 @@ always the replacement identity.
   background tasks, alternate icons, privacy manifests, per-extension dSYMs and the app group in every signature. It
   rebuilds the Rust core, requires a clean tree and the generator's project, and stamps `ArdiaBuildCommit`,
   `ArdiaBuildDirty` and `ArdiaBuildSource`. `--unsigned` needs no Apple account and sends nothing.
-- `ios-release.yml` takes `app: expo | native` (default `expo`) for `dry-run`, `upload` and `device`. `release.yml`
-  passes nothing, so the nightly and stable pipeline keeps archiving Expo until the default changes.
-- Still in `apps/phone` and still read from `apps/phone/ios`: `scripts/asc.mjs` (version pin, first build, next build,
-  preflight, listing, App Review), `scripts/check-privacy-keys`, `Config/release-version`,
-  `Config/first-iphone-only-build`, `Config/TestFlight-WhatToTest.txt` and `store/`. `asc.mjs preflight` checks
-  Expo's Info.plist and privacy manifest. They move here when Expo is deleted.
+- `ios-release.yml` takes `app: native | expo` (default `native`) for `dry-run`, `upload`, `device`, `listing` and
+  `app-store`. `release.yml` passes only `mode`, so the nightly and stable pipeline archives the native app by default
+  (pass `app: expo` explicitly as a fallback).
+- Both apps ship under one App Store record, so their release inputs live here and both `release-ios` scripts read
+  them: `scripts/asc.mjs` (App Store Connect: next build, wait, public link, testers, certificates, preflight, listing,
+  App Review) and its test, `scripts/check-privacy-keys`, `Config/release-version`, `Config/first-iphone-only-build`,
+  `Config/TestFlight-WhatToTest.txt` and `store/`.
+- `asc.mjs preflight`, `listing` and `app-store` take `--app native | expo` (default `native`, via `SHIPPING_APP`,
+  with `--app expo` kept as an explicit fallback).
+  `native` reads `Config/Ardia-Info.plist`, `App/PrivacyInfo.xcprivacy`, `Config/Ardia-DefaultBrowser.entitlements`
+  and the app target's resolved `TARGETED_DEVICE_FAMILY`, and never an Expo file. The pins come from `Config/` for
+  both apps.
 
 ## Contracts between modules
 
@@ -226,7 +259,8 @@ always the replacement identity.
   reader, zoom, desktop site, print, summarize) plus `pageInfo`. `WebTab` implements it.
 - `TabSnapshotProviding` (`TabSnapshots.swift`): `snapshot(for:)` and a `revision` that bumps on change. Injected as
   `tabSnapshots`. Backed by `TabSnapshotStore` in `Caches/TabSnapshots`. Private snapshots stay in memory.
-- `PageMenuSource` (`ArdiaShell/Contracts`): the page menu's data, implemented by `LivePageMenuSource`.
+- `PageMenuSource` (`ArdiaShell/Contracts`): the page menu's data, implemented by `LivePageMenuSource`. `refresh()`
+  runs when the sheet opens and loads what facts can't read synchronously (Reading List membership).
 
 ## Launch arguments for captures
 
@@ -236,15 +270,18 @@ These are read only when `ArdiaTestBuild` is YES (the Debug configuration). Rele
 - `-ArdiaDemo YES`: demo data. `-ArdiaNoCore`: run without the Rust core. `-ArdiaLaunchTrace`: log launch timing. These two take no value.
 - `-ArdiaSurface start|browsing|deck`, `-ArdiaColorScheme light|dark`, `-ArdiaOnboarding YES`, `-ArdiaToast <text>`
   (32 characters at most).
-- `-ArdiaOpenSheet settings|settings:<page>|archive|spaces|history|bookmarks|downloads|pageMenu`.
+- `-ArdiaOpenSheet settings|settings:<page>|archive|spaces|history|bookmarks|readingList|downloads|pageMenu`.
 - `-BrowseQuery <text>` and `-ArdiaSearchFrom address|plus|start|deck` open the search stage. `-BrowseIncognito YES`.
 - `-ArdiaDeck <steps>` (comma list: `many[:n]`, `one`, `two`, `empty`, `incognito[:n]`, `grid`, `spaces`, ...) and
   `-ArdiaLibrary <steps>` script the demo deck and library. Read `DeckDemoPlan.swift` and `LibraryDemo.swift` for the
   full list.
 - `-ArdiaPageURL <url>`, `-ArdiaFind <query>`, `-ArdiaPageOverlay <name>`, `-ArdiaBrowseDelay <0-60 s>` stage the
   browsing screen (`BrowsingLaunch.swift`).
-- `-ArdiaSystemScreen share|share-many|share-mac|share-not-paired|share-offline|share-links|share-refused|action|widgets|lock-screen`
-  shows the extension and widget screens inside the app.
+- `-ArdiaDuoCanvas wide|split` forces the iPhone Duo's wide or half-folded layout. It draws in a 669 by 951 canvas
+  when that fits the screen, and in the whole screen otherwise (the open Duo's 951 by 669 window).
+- `-ArdiaSystemScreen share|share-many|share-mac|share-not-paired|share-offline|share-links|share-refused|action|widgets|lock-screen|design-system`
+  shows the extension and widget screens inside the app. `design-system` opens the Design System gallery, which test
+  builds also show under Settings → About → Debug.
 
 ## Known gaps and what is not verified
 
@@ -252,20 +289,11 @@ These are read only when `ArdiaTestBuild` is YES (the Debug configuration). Rele
   have not been tested on hardware. Only the simulator and unit tests cover them.
 - Whether a reinstalled Expo build reads sync state that the native app has advanced (`chainSeen`, applied ranges) is
   not tested.
-- The simulator build checks the replacement identity. A signed upgrade over Expo remains unverified. In it, a successful
-  Stop Sync deletes the shared `Ardia Sync Key` item while Expo's `sync.json` still says enabled, so going back to
-  Expo after that leaves Expo paired without its key. Check rollback with a test pairing first.
-- An initial import that fails twice, or a new installation with an unsupported Expo schema, stops the core from opening on
-  every launch. With the replacement identity, that blocks the whole app until a fixed build ships.
+- A signed in-place upgrade over Expo and rollback to Expo have not been tested end to end on a real device.
 - Expo's `com.ardia.browser.ios.share-outbox` processing task and `processing` background mode are not carried
   over. What iOS does with a request Expo had already scheduled is untested.
 - `mobile-core.yml` builds the app and runs `ArdiaUI` on macOS and `ArdiaRuntime` on an iOS simulator.
 - Intel and `x86_64` simulators are unsupported (arm64 slices only).
-- `release-ios` has not archived a signed build. No native build has gone to App Store Connect, TestFlight or a
-  device. Signing uses the same App IDs and entitlements as Expo, but the provisioning profiles have not been tried
-  with the native binaries.
-- Settings shows `CFBundleShortVersionString (CFBundleVersion)`, not Expo's release label from `ArdiaReleaseVersion`
-  ("Ardia 0.2.47 Nightly 2 (10)").
 - The Search widget's `SearchWidgetConfiguration` moved from the widget extension's module into `ArdiaSystem`.
   Whether iOS keeps a placed Search widget's settings across the upgrade is untested.
-- Swift releases the recovery phrase and pending sync entropy without wiping the underlying storage.
+- Swift releases the recovery phrase string without wiping its backing buffer; `pendingEntropy` bytes are zeroed before clearing.

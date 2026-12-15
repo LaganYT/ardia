@@ -33,6 +33,10 @@ function isSettingsWindow(window) {
   return window.title === "Settings" || window.nodes?.some((node) => node.role === "AXWindow" && named(node, "Settings"));
 }
 
+export function visibleNamed(nodes, text) {
+  return nodes?.find((node) => node.role !== "AXWindow" && named(node, text) && node.w > 0 && node.h > 0);
+}
+
 export function sidebarHeaderButtons(nodes, width, tileY) {
   return nodes.filter((node) => node.role === "AXButton" && node.x >= 0 && node.x < width && node.y < tileY && node.w > 0);
 }
@@ -259,6 +263,18 @@ async function recorder(probe, pid, refresh) {
   }
 }
 
+export async function checkNativeForwarding(rpc) {
+  const before = await rpc("status");
+  assert.equal(before.activeTab, pageId);
+  assert.ok(Number.isInteger(before.cursorUpdates), "native cursor delivery accounting is unavailable");
+  await rpc("input", { window: windowId, type: "cursorUpdate" });
+  await until("AppKit cursor and mouse forwarding on the promoted fixture page", async () => {
+    const status = await rpc("status");
+    assert.equal(status.activeTab, pageId);
+    return status.cursorUpdates === before.cursorUpdates + 1;
+  });
+}
+
 export async function transition(capture, name, action, ready) {
   const start = capture.rows.length;
   await action();
@@ -331,11 +347,10 @@ async function checkWidth(instance, probe, width, fixture, data, runFull, failur
   const expectedFrame = geometry?.frame?.[2] > 0 && geometry?.frame?.[3] > 0 ? geometry.frame : null;
   const ax = () => JSON.parse(exec(probe, ["ax", String(instance.pid)], 8_000)).windows;
   const main = () => mainWindow(ax(), expectedFrame);
-  const visible = (nodes, text) => nodes?.find((node) => named(node, text) && node.w > 0 && node.h > 0);
-  const mainNode = (text) => visible(main()?.nodes, text);
+  const mainNode = (text) => visibleNamed(main()?.nodes, text);
   const mainNodes = (...texts) => {
     const nodes = main()?.nodes;
-    const found = texts.map((text) => visible(nodes, text));
+    const found = texts.map((text) => visibleNamed(nodes, text));
     return found.every(Boolean) ? found : null;
   };
   const settled = (label) => steady(label, () => mainNode(label));
@@ -382,6 +397,8 @@ async function checkWidth(instance, probe, width, fixture, data, runFull, failur
       await until("capture after restoring the fixture sidebar width", () =>
         capture.rows.slice(frames).some((frame) => colorIn(frame, "blue")));
     }
+    await checkNativeForwarding(rpc);
+    console.log("PASS  cursorUpdate and unhandled mouse forwarding on a promoted Chromium page");
     let newTab;
     await recordCheck(failures, "open New Tab without flashing", () =>
       transition(capture, "open New Tab", async () => { newTab = await rpc("new_tab", { window: windowId }); },

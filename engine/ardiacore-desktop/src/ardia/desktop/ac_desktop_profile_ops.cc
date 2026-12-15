@@ -17,6 +17,7 @@
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/logging.h"
+#include "base/memory/weak_ptr.h"
 #include "base/one_shot_event.h"
 #include "base/path_service.h"
 #include "base/scoped_observation.h"
@@ -28,6 +29,7 @@
 #include "chrome/browser/ardia/ac_engine.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/extensions/component_loader.h"
+#include "chrome/browser/image_fetcher/image_decoder_impl.h"
 #include "chrome/browser/preloading/preloading_prefs.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
@@ -51,7 +53,12 @@
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/simple_url_loader.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
+#include "skia/ext/image_operations.h"
 #include "third_party/blink/public/common/mime_util/mime_util.h"
+#include "third_party/skia/include/core/SkBitmap.h"
+#include "ui/gfx/codec/png_codec.h"
+#include "ui/gfx/geometry/size.h"
+#include "ui/gfx/image/image.h"
 #include "url/gurl.h"
 
 namespace ardia::desktop {
@@ -580,6 +587,7 @@ void FinishDesktopProfileLoad(
 
 constexpr base::TimeDelta kIconFetchTimeout = base::Seconds(30);
 constexpr uint64_t kMaxIconBytesArg = 1ULL << 40;
+constexpr int kMaxDecodedIconSide = 4096;
 
 constexpr net::NetworkTrafficAnnotationTag kIconFetchTrafficAnnotation =
     net::DefineNetworkTrafficAnnotation("ardia_icon_fetch", R"(
@@ -642,11 +650,274 @@ bool IsAvif(std::string_view body) {
   return false;
 }
 
+bool IsSvgSpace(char c) {
+  return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f';
+}
+
+bool DecodeUtf8CodePoint(std::string_view text, size_t* index, uint32_t* cp) {
+  if (*index >= text.size()) {
+    return false;
+  }
+  const unsigned char b0 = static_cast<unsigned char>(text[*index]);
+  if (b0 < 0x80) {
+    *cp = b0;
+    ++(*index);
+    return true;
+  }
+  if ((b0 & 0xE0) == 0xC0) {
+    if (*index + 1 >= text.size()) {
+      return false;
+    }
+    const unsigned char b1 = static_cast<unsigned char>(text[*index + 1]);
+    if ((b1 & 0xC0) != 0x80) {
+      return false;
+    }
+    const uint32_t value = ((b0 & 0x1Fu) << 6) | (b1 & 0x3Fu);
+    if (value < 0x80) {
+      return false;
+    }
+    *cp = value;
+    *index += 2;
+    return true;
+  }
+  if ((b0 & 0xF0) == 0xE0) {
+    if (*index + 2 >= text.size()) {
+      return false;
+    }
+    const unsigned char b1 = static_cast<unsigned char>(text[*index + 1]);
+    const unsigned char b2 = static_cast<unsigned char>(text[*index + 2]);
+    if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80) {
+      return false;
+    }
+    const uint32_t value =
+        ((b0 & 0x0Fu) << 12) | ((b1 & 0x3Fu) << 6) | (b2 & 0x3Fu);
+    if (value < 0x800 || (value >= 0xD800 && value <= 0xDFFF)) {
+      return false;
+    }
+    *cp = value;
+    *index += 3;
+    return true;
+  }
+  if ((b0 & 0xF8) == 0xF0) {
+    if (*index + 3 >= text.size()) {
+      return false;
+    }
+    const unsigned char b1 = static_cast<unsigned char>(text[*index + 1]);
+    const unsigned char b2 = static_cast<unsigned char>(text[*index + 2]);
+    const unsigned char b3 = static_cast<unsigned char>(text[*index + 3]);
+    if ((b1 & 0xC0) != 0x80 || (b2 & 0xC0) != 0x80 || (b3 & 0xC0) != 0x80) {
+      return false;
+    }
+    const uint32_t value = ((b0 & 0x07u) << 18) | ((b1 & 0x3Fu) << 12) |
+                           ((b2 & 0x3Fu) << 6) | (b3 & 0x3Fu);
+    if (value < 0x10000 || value > 0x10FFFF) {
+      return false;
+    }
+    *cp = value;
+    *index += 4;
+    return true;
+  }
+  return false;
+}
+
+bool IsXmlNcNameStartChar(uint32_t cp) {
+  return (cp >= 'A' && cp <= 'Z') || cp == '_' || (cp >= 'a' && cp <= 'z') ||
+         (cp >= 0xC0 && cp <= 0xD6) || (cp >= 0xD8 && cp <= 0xF6) ||
+         (cp >= 0xF8 && cp <= 0x2FF) || (cp >= 0x370 && cp <= 0x37D) ||
+         (cp >= 0x37F && cp <= 0x1FFF) || (cp >= 0x200C && cp <= 0x200D) ||
+         (cp >= 0x2070 && cp <= 0x218F) || (cp >= 0x2C00 && cp <= 0x2FEF) ||
+         (cp >= 0x3001 && cp <= 0xD7FF) || (cp >= 0xF900 && cp <= 0xFDCF) ||
+         (cp >= 0xFDF0 && cp <= 0xFFFD) || (cp >= 0x10000 && cp <= 0xEFFFF);
+}
+
+bool IsXmlNcNameChar(uint32_t cp) {
+  return IsXmlNcNameStartChar(cp) || cp == '-' || cp == '.' ||
+         (cp >= '0' && cp <= '9') || cp == 0xB7 ||
+         (cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x203F && cp <= 0x2040);
+}
+
+bool IsXmlNcName(std::string_view text) {
+  if (text.empty()) {
+    return false;
+  }
+  size_t index = 0;
+  uint32_t cp = 0;
+  if (!DecodeUtf8CodePoint(text, &index, &cp) || !IsXmlNcNameStartChar(cp)) {
+    return false;
+  }
+  while (index < text.size()) {
+    if (!DecodeUtf8CodePoint(text, &index, &cp) || !IsXmlNcNameChar(cp)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+char AsciiLower(char c) {
+  return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+bool StartsWithAsciiIgnoreCase(std::string_view text, std::string_view prefix) {
+  if (text.size() < prefix.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < prefix.size(); ++i) {
+    if (AsciiLower(text[i]) != AsciiLower(prefix[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool EqualsAsciiIgnoreCase(std::string_view text, std::string_view expected) {
+  return text.size() == expected.size() &&
+         StartsWithAsciiIgnoreCase(text, expected);
+}
+
+bool SkipSvgDoctype(std::string_view body, size_t* pos) {
+  size_t i = *pos + 9;
+  char quote = '\0';
+  int brackets = 0;
+  for (; i < body.size(); ++i) {
+    const char c = body[i];
+    if (quote != '\0') {
+      if (c == quote) {
+        quote = '\0';
+      }
+      continue;
+    }
+    if (brackets > 0) {
+      const std::string_view sub = body.substr(i);
+      if (sub.starts_with("<!--")) {
+        const size_t end = body.find("-->", i + 4);
+        if (end == std::string_view::npos) {
+          return false;
+        }
+        i = end + 2;
+        continue;
+      }
+      if (sub.starts_with("<?")) {
+        const size_t end = body.find("?>", i + 2);
+        if (end == std::string_view::npos) {
+          return false;
+        }
+        i = end + 1;
+        continue;
+      }
+    }
+    if (c == '\'' || c == '"') {
+      quote = c;
+    } else if (c == '[') {
+      ++brackets;
+    } else if (c == ']' && brackets > 0) {
+      --brackets;
+    } else if (c == '>' && brackets == 0) {
+      *pos = i + 1;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool HasClosedSvgStartTag(std::string_view rest, size_t after_name) {
+  if (after_name >= rest.size()) {
+    return false;
+  }
+  const char boundary = rest[after_name];
+  if (boundary == '>') {
+    return true;
+  }
+  if (boundary == '/') {
+    return after_name + 1 < rest.size() && rest[after_name + 1] == '>';
+  }
+  if (!IsSvgSpace(boundary)) {
+    return false;
+  }
+  char quote = '\0';
+  for (size_t i = after_name + 1; i < rest.size(); ++i) {
+    const char c = rest[i];
+    if (quote != '\0') {
+      if (c == quote) {
+        quote = '\0';
+      }
+      continue;
+    }
+    if (c == '\'' || c == '"') {
+      quote = c;
+    } else if (c == '>') {
+      return true;
+    } else if (c == '<') {
+      return false;
+    }
+  }
+  return false;
+}
+
+bool IsSvg(std::string_view body) {
+  size_t pos = 0;
+  if (body.size() >= 3 && body.starts_with("\xEF\xBB\xBF")) {
+    pos = 3;
+  }
+  while (pos < body.size()) {
+    while (pos < body.size() && IsSvgSpace(body[pos])) {
+      ++pos;
+    }
+    const std::string_view rest = body.substr(pos);
+    if (rest.starts_with("<!--")) {
+      const size_t end = body.find("-->", pos + 4);
+      if (end == std::string_view::npos) {
+        return false;
+      }
+      pos = end + 3;
+      continue;
+    }
+    if (rest.starts_with("<?")) {
+      const size_t end = body.find("?>", pos + 2);
+      if (end == std::string_view::npos) {
+        return false;
+      }
+      pos = end + 2;
+      continue;
+    }
+    if (StartsWithAsciiIgnoreCase(rest, "<!doctype") && rest.size() > 9 &&
+        (IsSvgSpace(rest[9]) || rest[9] == '[' || rest[9] == '>')) {
+      if (!SkipSvgDoctype(body, &pos)) {
+        return false;
+      }
+      continue;
+    }
+    break;
+  }
+  const std::string_view rest = body.substr(pos);
+  if (rest.size() < 5 || rest[0] != '<') {
+    return false;
+  }
+  size_t name_end = 1;
+  while (name_end < rest.size() && !IsSvgSpace(rest[name_end]) &&
+         rest[name_end] != '>' && rest[name_end] != '/') {
+    ++name_end;
+  }
+  const std::string_view tag_name = rest.substr(1, name_end - 1);
+  const size_t colon = tag_name.find(':');
+  if (colon == std::string_view::npos) {
+    if (!EqualsAsciiIgnoreCase(tag_name, "svg")) {
+      return false;
+    }
+  } else {
+    const std::string_view prefix = tag_name.substr(0, colon);
+    const std::string_view local = tag_name.substr(colon + 1);
+    if (!IsXmlNcName(prefix) || !EqualsAsciiIgnoreCase(local, "svg")) {
+      return false;
+    }
+  }
+  return HasClosedSvgStartTag(rest, name_end);
+}
+
 bool IsIconBody(std::string_view body, const std::string& mime_type) {
   if (body.empty()) {
     return false;
   }
-  if (mime_type == "image/svg+xml") {
+  if (mime_type == "image/svg+xml" && IsSvg(body)) {
     return true;
   }
   if (IsAvif(body)) {
@@ -667,22 +938,29 @@ class DesktopIconFetch : public ProfileObserver {
   static void Start(Profile* profile,
                     const GURL& url,
                     size_t max_bytes,
-                    DesktopProfileOpReply done) {
-    (new DesktopIconFetch(profile, std::move(done)))
-        ->Load(profile, url, max_bytes);
+                    DesktopProfileOpReply done,
+                    base::RepeatingCallback<bool()> is_shutting_down) {
+    (new DesktopIconFetch(profile, max_bytes, std::move(done),
+                          std::move(is_shutting_down)))
+        ->Load(profile, url);
   }
 
   DesktopIconFetch(const DesktopIconFetch&) = delete;
   DesktopIconFetch& operator=(const DesktopIconFetch&) = delete;
-
- private:
-  DesktopIconFetch(Profile* profile, DesktopProfileOpReply done)
-      : done_(std::move(done)) {
-    observation_.Observe(profile);
-  }
   ~DesktopIconFetch() override = default;
 
-  void Load(Profile* profile, const GURL& url, size_t max_bytes) {
+ private:
+  DesktopIconFetch(Profile* profile,
+                   size_t max_bytes,
+                   DesktopProfileOpReply done,
+                   base::RepeatingCallback<bool()> is_shutting_down)
+      : max_bytes_(max_bytes),
+        done_(std::move(done)),
+        is_shutting_down_(std::move(is_shutting_down)) {
+    observation_.Observe(profile);
+  }
+
+  void Load(Profile* profile, const GURL& url) {
     content::StoragePartition* partition = profile->GetDefaultStoragePartition();
     scoped_refptr<network::SharedURLLoaderFactory> factory =
         partition ? partition->GetURLLoaderFactoryForBrowserProcess() : nullptr;
@@ -701,16 +979,25 @@ class DesktopIconFetch : public ProfileObserver {
     loader_->DownloadToString(
         factory.get(),
         base::BindOnce(&DesktopIconFetch::OnLoaded, base::Unretained(this)),
-        max_bytes);
+        max_bytes_);
   }
 
   void OnLoaded(std::optional<std::string> body) {
-    const network::mojom::URLResponseHead* head = loader_->ResponseInfo();
-    const bool ok = loader_->NetError() == net::OK && body && head &&
+    const network::mojom::URLResponseHead* head =
+        loader_ ? loader_->ResponseInfo() : nullptr;
+    const bool ok = !(is_shutting_down_ && is_shutting_down_.Run()) &&
+                    loader_ && loader_->NetError() == net::OK && body && head &&
                     head->headers && head->headers->response_code() == 200 &&
                     IsIconBody(*body, head->mime_type);
+    loader_.reset();
     if (!ok) {
       Finish(NoIconDict());
+      return;
+    }
+    if (NeedsTranscode(*body)) {
+      decoder_.DecodeImage(
+          *body, gfx::Size(), nullptr,
+          base::BindOnce(&DesktopIconFetch::OnDecoded, base::Unretained(this)));
       return;
     }
     base::DictValue result;
@@ -719,11 +1006,93 @@ class DesktopIconFetch : public ProfileObserver {
     Finish(std::move(result));
   }
 
-  void OnProfileWillBeDestroyed(Profile* profile) override {
+  static bool NeedsTranscode(std::string_view body) {
+    if (IsAvif(body)) {
+      return true;
+    }
+    return body.size() >= 12 && body.starts_with("RIFF") &&
+           body.substr(8, 4) == "WEBP";
+  }
+
+  static base::DictValue EncodeDecodedBitmap(SkBitmap bitmap,
+                                             size_t max_bytes) {
+    constexpr int kMaxTranscodedIconSide = 512;
+    SkBitmap target = std::move(bitmap);
+    if (target.width() > kMaxTranscodedIconSide ||
+        target.height() > kMaxTranscodedIconSide) {
+      const double scale =
+          static_cast<double>(kMaxTranscodedIconSide) /
+          static_cast<double>(std::max(target.width(), target.height()));
+      const int scaled_width = std::max(
+          1, static_cast<int>(std::lround(target.width() * scale)));
+      const int scaled_height = std::max(
+          1, static_cast<int>(std::lround(target.height() * scale)));
+      target = skia::ImageOperations::Resize(
+          target, skia::ImageOperations::RESIZE_BEST, scaled_width,
+          scaled_height);
+      if (target.isNull() || target.empty() || target.drawsNothing()) {
+        return NoIconDict();
+      }
+    }
+    const std::optional<std::vector<uint8_t>> png =
+        gfx::PNGCodec::EncodeBGRASkBitmap(target, false);
+    if (!png || png->empty() || png->size() > max_bytes) {
+      return NoIconDict();
+    }
+    base::DictValue result;
+    result.Set("bytes", true);
+    result.Set("data", base::Base64Encode(*png));
+    return result;
+  }
+
+  void OnDecoded(const gfx::Image& image) {
+    if ((is_shutting_down_ && is_shutting_down_.Run()) || image.IsEmpty()) {
+      FinishDeferred(NoIconDict());
+      return;
+    }
+    SkBitmap bitmap = image.AsBitmap();
+    if (bitmap.isNull() || bitmap.empty() || bitmap.drawsNothing() ||
+        bitmap.width() <= 0 || bitmap.height() <= 0 ||
+        bitmap.width() > kMaxDecodedIconSide ||
+        bitmap.height() > kMaxDecodedIconSide) {
+      FinishDeferred(NoIconDict());
+      return;
+    }
+    bitmap.setImmutable();
+    base::ThreadPool::PostTaskAndReplyWithResult(
+        FROM_HERE, {base::TaskPriority::USER_VISIBLE},
+        base::BindOnce(&DesktopIconFetch::EncodeDecodedBitmap,
+                       std::move(bitmap), max_bytes_),
+        base::BindOnce(&DesktopIconFetch::OnEncoded,
+                       weak_factory_.GetWeakPtr()));
+  }
+
+  void OnEncoded(base::DictValue result) {
+    if (is_shutting_down_ && is_shutting_down_.Run()) {
+      Finish(NoIconDict());
+      return;
+    }
+    Finish(std::move(result));
+  }
+
+  void FinishDeferred(base::DictValue result) {
+    observation_.Reset();
+    weak_factory_.InvalidateWeakPtrs();
+    DesktopProfileOpReply done = std::move(done_);
+    base::SingleThreadTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE,
+                                                                  this);
+    if (done) {
+      std::move(done).Run(std::move(result));
+    }
+  }
+
+  void OnProfileWillBeDestroyed(Profile*) override {
     Finish(NoIconDict());
   }
 
   void Finish(base::DictValue result) {
+    observation_.Reset();
+    weak_factory_.InvalidateWeakPtrs();
     DesktopProfileOpReply done = std::move(done_);
     delete this;
     if (done) {
@@ -731,9 +1100,13 @@ class DesktopIconFetch : public ProfileObserver {
     }
   }
 
+  const size_t max_bytes_;
   DesktopProfileOpReply done_;
+  base::RepeatingCallback<bool()> is_shutting_down_;
   std::unique_ptr<network::SimpleURLLoader> loader_;
+  ImageDecoderImpl decoder_;
   base::ScopedObservation<Profile, ProfileObserver> observation_{this};
+  base::WeakPtrFactory<DesktopIconFetch> weak_factory_{this};
 };
 
 void StartDesktopIconFetch(GURL target,
@@ -746,7 +1119,8 @@ void StartDesktopIconFetch(GURL target,
     std::move(done).Run(NoIconDict());
     return;
   }
-  DesktopIconFetch::Start(profile, target, max_bytes, std::move(done));
+  DesktopIconFetch::Start(profile, target, max_bytes, std::move(done),
+                          std::move(is_shutting_down));
 }
 
 }

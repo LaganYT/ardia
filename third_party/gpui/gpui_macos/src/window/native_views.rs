@@ -753,7 +753,7 @@ fn container_class() -> &'static AnyClass {
         unsafe {
             decl.add_method(
                 sel!(hitTest:),
-                defer_hit_to_gpui as extern "C" fn(_, Sel, NSPoint) -> *mut AnyObject,
+                container_hit_test as extern "C" fn(_, Sel, NSPoint) -> *mut AnyObject,
             );
             decl.add_method(
                 sel!(performKeyEquivalent:),
@@ -764,7 +764,29 @@ fn container_class() -> &'static AnyClass {
     })
 }
 
-extern "C" fn defer_hit_to_gpui(_: &AnyObject, _: Sel, _: NSPoint) -> *mut AnyObject {
+extern "C" fn container_hit_test(this: &NSView, _: Sel, point: NSPoint) -> *mut AnyObject {
+    if !this.isHidden()
+        && let Some(superview) = unsafe { this.superview() }
+        && let Some(gpui_view) = superview
+            .subviews()
+            .iter()
+            .take_while(|sibling| !ptr::eq(&**sibling, this))
+            .find(|sibling| sibling.isKindOfClass(class!(GPUIView)))
+        && let Some(state) = unsafe { window_state_if_set(&gpui_view) }
+    {
+        let position_in_window = superview.convertPoint_toView(point, None);
+        let covers = state.try_lock().is_some_and(|lock| {
+            lock.native_views.views.iter().any(|attached| {
+                ptr::eq(&*attached.container, this) && attached.covers(position_in_window)
+            })
+        });
+        if covers
+            && let Some((container, view)) = native_hit_target(&state, position_in_window)
+            && ptr::eq(&*container, this)
+        {
+            return hit_test_container(&container, &view, point);
+        }
+    }
     ptr::null_mut()
 }
 
@@ -2592,9 +2614,9 @@ pub(super) fn hit_test_native_view(
     let mut lock = window_state.lock();
     lock.native_views.hit_test_callback = Some(callback);
     id.filter(|id| {
-        lock.native_views
-            .shown(*id)
-            .is_some_and(|attached| attached.covers(position_in_window))
+        lock.native_views.shown(*id).is_some_and(|attached| {
+            !attached.container.isHidden() && attached.covers(position_in_window)
+        })
     })
 }
 
@@ -2631,18 +2653,23 @@ fn hit_test_container(container: &NSView, view: &NSView, point: NSPoint) -> *mut
     }
 }
 
+fn native_hit_target(
+    window_state: &Rc<Mutex<MacWindowState>>,
+    position_in_window: NSPoint,
+) -> Option<(Retained<NSView>, Retained<NSView>)> {
+    let id = hit_test_native_view(window_state, position_in_window)?;
+    let lock = window_state.try_lock()?;
+    let attached = lock.native_views.shown(id)?;
+    Some((attached.container.clone(), attached.view.clone()))
+}
+
 /// The container of the native view GPUI routes a point in window coordinates
 /// to, with the view inside it that the point reaches.
 pub(super) fn native_view_hit_at(
     window_state: &Rc<Mutex<MacWindowState>>,
     position_in_window: NSPoint,
 ) -> Option<(Retained<NSView>, Retained<NSView>)> {
-    let id = hit_test_native_view(window_state, position_in_window)?;
-    let (container, view) = {
-        let lock = window_state.try_lock()?;
-        let attached = lock.native_views.shown(id)?;
-        (attached.container.clone(), attached.view.clone())
-    };
+    let (container, view) = native_hit_target(window_state, position_in_window)?;
     let superview = unsafe { container.superview() }?;
     let point = superview.convertPoint_fromView(position_in_window, None);
     let hit = hit_test_container(&container, &view, point);
@@ -2651,32 +2678,22 @@ pub(super) fn native_view_hit_at(
 }
 
 /// Lets mouse events that GPUI routes to a native view fall through to it.
-extern "C" fn hit_test(this: &AnyObject, _: Sel, point: NSPoint) -> *mut AnyObject {
-    // SAFETY: `this` is the live GPUI view, whose state outlives it.
-    unsafe {
-        // AppKit can ask while the view is being torn down, after its state
-        // has gone and it has left its superview.
-        let superview: *mut AnyObject = msg_send![this, superview];
-        if let Some(window_state) = window_state_if_set(this)
-            && !superview.is_null()
+extern "C" fn hit_test(this: &NSView, _: Sel, point: NSPoint) -> *mut AnyObject {
+    if let Some(state) = unsafe { window_state_if_set(this) }
+        && let Some(superview) = unsafe { this.superview() }
+        && let Some((container, view)) =
+            native_hit_target(&state, superview.convertPoint_toView(point, None))
+    {
+        let siblings = superview.subviews();
+        let gpui_index = siblings.indexOfObjectIdenticalTo(this);
+        if gpui_index != super::NSNotFound as usize
+            && siblings.indexOfObjectIdenticalTo(&container) < gpui_index
         {
-            let position_in_window: NSPoint =
-                msg_send![superview, convertPoint: point, toView: ptr::null::<AnyObject>()];
-            if let Some(id) = hit_test_native_view(&window_state, position_in_window) {
-                // AppKit would pass the point to the frontmost sibling, which
-                // takes it even where its rounded corners show the view behind.
-                let shown = window_state.try_lock().and_then(|lock| {
-                    lock.native_views
-                        .shown(id)
-                        .map(|attached| (attached.container.clone(), attached.view.clone()))
-                });
-                return shown.map_or(ptr::null_mut(), |(container, view)| {
-                    hit_test_container(&container, &view, point)
-                });
-            }
+            return hit_test_container(&container, &view, point);
         }
-        msg_send![super(this, class!(NSView)), hitTest: point]
+        return ptr::null_mut();
     }
+    unsafe { msg_send![super(this, class!(NSView)), hitTest: point] }
 }
 
 /// Notes which native view a mouse-down is headed for while AppKit delivers it,

@@ -4,9 +4,25 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { blankFrame, isGpuiBundle, mainWindow, runScenario, sidebarHeaderButtons, steady, transition } from "./gpui-ux-invariants.mjs";
+import { blankFrame, checkNativeForwarding, isGpuiBundle, mainWindow, runScenario, sidebarHeaderButtons, steady, transition, visibleNamed } from "./gpui-ux-invariants.mjs";
 
 const onMac = { skip: process.platform !== "darwin" && "macOS only" };
+
+test("a queued cursor update alone cannot pass the promoted page check", async () => {
+  const status = { activeTab: "fixture-page", cursorUpdates: 0 };
+  const replies = [status, { queued: 1 }, status, { ...status, cursorUpdates: 1 }];
+  const calls = [];
+  await checkNativeForwarding(async (method, params) => {
+    calls.push([method, params]);
+    return replies.shift();
+  });
+  assert.deepEqual(calls, [
+    ["status", undefined],
+    ["input", { window: "fixture-window", type: "cursorUpdate" }],
+    ["status", undefined],
+    ["status", undefined],
+  ]);
+});
 
 test("isGpuiBundle accepts local ardia builds and packaged GPUI release bundles only", onMac, () => {
   const dir = mkdtempSync(join(tmpdir(), "ac-gpui-bundle-"));
@@ -24,6 +40,19 @@ test("isGpuiBundle accepts local ardia builds and packaged GPUI release bundles 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("a sidebar row is found by name even when the window carries the active tab's title", () => {
+  const nodes = [
+    { role: "AXWindow", title: "Fixture pin", label: "", value: "", x: 0, y: 0, w: 980, h: 680 },
+    { role: "AXButton", title: "Fixture pin", label: "", value: "", x: 9, y: 160, w: 0, h: 0 },
+    { role: "AXButton", title: "Fixture drag", label: "", value: "", x: 9, y: 333, w: 172, h: 34 },
+    { role: "AXButton", title: "Fixture pin", label: "", value: "", x: 9, y: 176, w: 172, h: 34 },
+  ];
+  assert.deepEqual(visibleNamed(nodes, "Fixture pin"), nodes[3]);
+  assert.deepEqual(visibleNamed(nodes, "Fixture drag"), nodes[2]);
+  assert.equal(visibleNamed(nodes.slice(0, 1), "Fixture pin"), undefined);
+  assert.equal(visibleNamed(undefined, "Fixture pin"), undefined);
 });
 
 test("one white, black or transparent compositor frame counts as a flash", () => {

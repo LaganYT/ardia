@@ -394,11 +394,6 @@ impl LiveHub {
         self.sync_tabs();
     }
 
-    pub fn stop(&self) {
-        self.jobs.lock().take();
-        self.save_now();
-    }
-
     pub fn note_focus(&self) {
         self.send(Job::Focus);
     }
@@ -850,15 +845,8 @@ impl LiveHub {
             return fetched;
         }
         ardia_telemetry::counts::count("live_source_fetches");
-        let (fetched, held) = self.fetch_source_now(
-            net,
-            state,
-            source,
-            folder,
-            run.interactive,
-            run.github_gen,
-            use_github_session,
-        );
+        let (fetched, held) =
+            self.fetch_source_now(net, state, source, folder, run, use_github_session);
         if (source != LiveSourceId::Github
             || self.github_generation.load(Ordering::Acquire) == run.github_gen)
             && self.source_gen(source) == run.source_gen
@@ -870,15 +858,13 @@ impl LiveHub {
         fetched
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn fetch_source_now(
         &self,
         net: &Net,
         state: &LiveState,
         source: LiveSourceId,
         folder: &LiveFolder,
-        interactive: bool,
-        github_gen: u64,
+        run: FetchRun,
         use_github_session: bool,
     ) -> (Fetched, bool) {
         let now = now_ms();
@@ -900,19 +886,21 @@ impl LiveHub {
                 }
                 let mut github = self.github.lock();
                 let res = github.fetch_folder_for_gen(
-                    &self.github_auth,
-                    net,
-                    state,
+                    sources::GithubFetch {
+                        auth: &self.github_auth,
+                        net,
+                        state,
+                        interactive: run.interactive,
+                        now,
+                    },
                     folder,
-                    interactive,
-                    now,
-                    github_gen,
+                    run.github_gen,
                 );
                 let held = github.was_held();
                 let paused = github.paused_until(now_ms()).unwrap_or(0);
                 drop(github);
                 let auth = self.github_auth.lock();
-                if auth.generation() == github_gen {
+                if auth.generation() == run.github_gen {
                     self.github_paused_until.store(paused, Ordering::Release);
                 }
                 (res, held)
@@ -965,12 +953,14 @@ impl LiveHub {
                 }
                 let mut github = self.github.lock();
                 let res = github.resolve_gone_for_gen(
-                    &self.github_auth,
-                    net,
-                    state,
+                    sources::GithubFetch {
+                        auth: &self.github_auth,
+                        net,
+                        state,
+                        interactive: run.interactive,
+                        now: now_ms(),
+                    },
                     items,
-                    run.interactive,
-                    now_ms(),
                     run.github_gen,
                 );
                 let held = github.was_held();

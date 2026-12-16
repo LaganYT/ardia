@@ -175,12 +175,7 @@ impl World {
         let data = tempfile::tempdir().unwrap();
         let config = tempfile::tempdir().unwrap();
         let manager = Manager::new(
-            ManagerConfig {
-                data_dir: data.path().to_path_buf(),
-                config_dir: config.path().to_path_buf(),
-                isolated: true,
-                persist_grants: false,
-            },
+            ManagerConfig::isolated(data.path(), config.path(), false),
             env.clone(),
             sink.clone(),
         );
@@ -1192,7 +1187,6 @@ fn private_window_tabs_reach_only_plugins_granted_private_windows() {
                 json!({ "window": private.as_str() }),
                 Some(&state),
                 false,
-                false,
             )
             .is_err(),
             "{method} hides private windows without the grant"
@@ -1202,7 +1196,6 @@ fn private_window_tabs_reach_only_plugins_granted_private_windows() {
                 method,
                 json!({ "window": private.as_str() }),
                 Some(&state),
-                false,
                 true,
             )
             .is_ok(),
@@ -1214,7 +1207,6 @@ fn private_window_tabs_reach_only_plugins_granted_private_windows() {
                 json!({ "window": main.as_str() }),
                 Some(&state),
                 false,
-                false,
             )
             .is_ok()
         );
@@ -1225,7 +1217,6 @@ fn private_window_tabs_reach_only_plugins_granted_private_windows() {
             json!({ "tab": tab }),
             Some(&state),
             false,
-            false,
         )
         .is_err()
     );
@@ -1233,7 +1224,6 @@ fn private_window_tabs_reach_only_plugins_granted_private_windows() {
         "tabs.navigate",
         json!({ "tab": normal_tab, "url": "ABOUT:BLANK" }),
         Some(&state),
-        false,
         false,
     )
     .unwrap();
@@ -1243,7 +1233,6 @@ fn private_window_tabs_reach_only_plugins_granted_private_windows() {
             "tabs.navigate",
             json!({ "tab": normal_tab, "url": "chrome-untrusted://media-app" }),
             Some(&state),
-            false,
             false,
         )
         .is_err()
@@ -1674,13 +1663,13 @@ fn bundled_extension_permissions_are_reviewed_and_page_access_is_revocable() {
         "approved": "old-hash", "enabled": true
     }))
     .unwrap();
-    assert!(legacy.scripts);
+    assert!(legacy.has(super::grants::Grant::Scripts));
     let revoked: super::grants::Grants = serde_json::from_value(json!({
         "approved": "old-hash", "enabled": true, "scripts": false
     }))
     .unwrap();
-    assert!(!revoked.scripts);
-    assert!(!super::grants::Grants::default().scripts);
+    assert!(!revoked.has(super::grants::Grant::Scripts));
+    assert!(!super::grants::Grants::default().has(super::grants::Grant::Scripts));
     #[cfg(unix)]
     {
         let root = tempfile::tempdir().unwrap();

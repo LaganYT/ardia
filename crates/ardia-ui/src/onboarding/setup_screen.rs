@@ -102,10 +102,10 @@ impl OnboardingWindowView {
     fn apply_choices(&mut self, choices: &SetupChoices) {
         let settings = choices.settings.clone();
         if !settings.is_empty() {
-            self.host.dispatch(Action::UpdateSettings {
-                patch: SettingsPatch(settings.into_iter().collect()),
-                from_sync: false,
-            });
+            self.host
+                .dispatch(crate::settings::panes::update_settings(SettingsPatch(
+                    settings.into_iter().collect(),
+                )));
         }
         if let Some(color) = choices
             .color
@@ -324,7 +324,7 @@ impl OnboardingWindowView {
                                     .text_size(px(crate::primitives::tokens::type_size::small()))
                                     .line_height(px(17.))
                                     .text_color(ink.title)
-                                    .child(SharedString::from(line.clone())),
+                                    .child(crate::settings::rows::shown_keys(line)),
                             )
                     })),
             )

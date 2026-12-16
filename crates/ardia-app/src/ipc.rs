@@ -130,11 +130,7 @@ impl AppCoordinator {
                     .map_err(|problem| ControlError::new("bad_request", problem))?;
                 let state = self.store().snapshot();
                 let window = match text(params, "window") {
-                    Some(
-                        special @ (crate::synthetic_input::SETTINGS_WINDOW
-                        | crate::synthetic_input::ONBOARDING_WINDOW
-                        | crate::synthetic_input::RECORDING_PILL_WINDOW),
-                    ) => WindowId::new(special),
+                    Some(id) if crate::shell::INPUT_WINDOWS.contains(&id) => WindowId::new(id),
                     Some(id) => state
                         .window(id)
                         .map(|w| w.id.clone())
@@ -2002,13 +1998,7 @@ pub mod socket {
             #[cfg(target_os = "macos")]
             std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o000))
                 .expect("unreadable");
-            let store = Arc::new(ardia_state::BrowserStore::in_memory(
-                ardia_state::BrowserState::from_session(
-                    ardia_state::persistence::session::SessionData::fresh(
-                        ardia_state::persistence::session::LoadOptions::default(),
-                    ),
-                    1_795_000_000_000,
-                ),
+            let store = Arc::new(crate::test_fixtures::fresh_store(
                 ardia_state::ids::IdGen::with_launch("ipc-stale-lock"),
             ));
             let engine: Arc<dyn ardia_engine::BrowserEngine> =

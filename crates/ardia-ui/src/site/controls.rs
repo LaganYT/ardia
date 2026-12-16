@@ -13,6 +13,7 @@ use crate::primitives::favicon::render_favicon;
 use crate::primitives::icons::Icon;
 use crate::primitives::tokens::type_size;
 use crate::scale::px;
+use crate::settings::SettingsDestination;
 use crate::site::model::{
     self, CertificateView, SecurityLevel, SecurityView, SiteAnswer, SitePanel, SiteSound,
 };
@@ -221,22 +222,26 @@ pub fn zoom_stepper(c: &Chrome, tab: &Tab) -> AnyElement {
         .items_center()
         .gap(px(space::XS))
         .child(
-            StepperButton::new(
-                "site-zoom-out",
-                Icon::Minus,
-                with_hint("Zoom Out", "zoomOut"),
-                p,
-            )
-            .on_click(step(-1)),
+            div().debug_selector(|| "site-zoom-out".into()).child(
+                StepperButton::new(
+                    "site-zoom-out",
+                    Icon::Minus,
+                    with_hint("Zoom Out", "zoomOut"),
+                    p,
+                )
+                .on_click(step(-1)),
+            ),
         )
         .child(
-            StepperButton::new(
-                "site-zoom-in",
-                Icon::Plus,
-                with_hint("Zoom In", "zoomIn"),
-                p,
-            )
-            .on_click(step(1)),
+            div().debug_selector(|| "site-zoom-in".into()).child(
+                StepperButton::new(
+                    "site-zoom-in",
+                    Icon::Plus,
+                    with_hint("Zoom In", "zoomIn"),
+                    p,
+                )
+                .on_click(step(1)),
+            ),
         )
         .into_any_element()
 }
@@ -318,7 +323,25 @@ pub fn site_controls_panel(
         })
         .collect();
     let columns = grid_columns(tiles.len());
-    let mut body: Vec<AnyElement> = vec![tile_row(tiles)];
+    let customize = div()
+        .pt(px(space::XS))
+        .child(setting_row(
+            c,
+            "site-customize-address-bar",
+            "pencil",
+            crate::i18n::t("Customize address bar"),
+            crate::i18n::t(crate::settings::rows::address_bar_choice(&c.state.settings).1),
+            false,
+            Some(emit_click(
+                c,
+                vec![
+                    Msg::CloseOverlays,
+                    Msg::SettingsTo(SettingsDestination::address_bar_action()),
+                ],
+            )),
+        ))
+        .into_any_element();
+    let mut body: Vec<AnyElement> = vec![tile_row(tiles), customize];
     body.extend(extensions_section(c, &spec, columns));
     if let Some(rows) = &spec.rows {
         body.push(section_label(
@@ -455,12 +478,16 @@ pub fn zoom_panel(c: &Chrome, ui: &SiteUi, tab: &Tab, place: PanelPlace) -> AnyE
         )
         .child(zoom_stepper(c, tab))
         .child(
-            PillButton::new("site-zoom-panel-reset", "Reset", p).on_click(c.emit.click(
-                Msg::Zoom {
-                    tab: tab.id.clone(),
-                    step: 0,
-                },
-            )),
+            div()
+                .debug_selector(|| "site-zoom-panel-reset".into())
+                .child(
+                    PillButton::new("site-zoom-panel-reset", "Reset", p).on_click(c.emit.click(
+                        Msg::Zoom {
+                            tab: tab.id.clone(),
+                            step: 0,
+                        },
+                    )),
+                ),
         );
     let panel = glass_panel("site-zoom-panel", p.glass, panel::RADIUS, p)
         .debug_selector(|| "site-zoom-panel".into())

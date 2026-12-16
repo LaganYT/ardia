@@ -1,6 +1,5 @@
 use std::cell::RefCell;
-use std::collections::VecDeque;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -198,7 +197,7 @@ pub enum ShellEffect {
         id: u64,
         request: crate::path_picker::PathRequest,
     },
-    SystemContrast(bool),
+    DisplayOptions(ardia_ui::look::DisplayOptions),
     SystemReduceMotion(bool),
     #[cfg(not(target_os = "macos"))]
     ApplyAppIcon,
@@ -432,6 +431,7 @@ pub struct Bridge {
     pub profile_keys: HashMap<ProfileId, String>,
     pub profile_paths: HashMap<ProfileId, String>,
     pub profile_waits: HashMap<ProfileId, u64>,
+    pub(crate) profile_load_waiters: HashMap<ProfileId, Vec<crate::installed_apps::Deferred>>,
     pub next_profile_wait: u64,
     pub profile_generations: HashMap<ProfileId, u64>,
     pub stale_profile_recoveries: HashMap<ProfileId, u32>,
@@ -444,7 +444,7 @@ pub struct Bridge {
     pub(crate) stray_rewrites: HashMap<EngineTabId, crate::new_tab_links::StrayRewrite>,
     pub(crate) link_notes: HashMap<EngineTabId, crate::link_clicks::LinkNotes>,
     pub(crate) app_link_tabs: crate::app_link_tabs::AppLinkTabs,
-    pub(crate) link_clicks: HashMap<EngineTabId, bool>,
+    pub(crate) link_clicks: HashMap<EngineTabId, crate::link_clicks::LinkClick>,
     pub(crate) link_waits: HashSet<EngineTabId>,
     pub(crate) adopting_offers: HashSet<EngineTabId>,
     pub(crate) new_tab_offers: HashSet<EngineTabId>,
@@ -4354,6 +4354,15 @@ impl UiHost for AppCoordinator {
         cfg!(target_os = "macos").then(|| self.native_menu(items))
     }
 
+    fn show_popup_menu(
+        &self,
+        items: Vec<ardia_ui::NativeMenuItem>,
+        bounds: gpui::Bounds<gpui::Pixels>,
+    ) -> Option<futures::channel::oneshot::Receiver<Option<String>>> {
+        self.native_menus()
+            .then(|| self.native_menu_at(items, Some(bounds)))
+    }
+
     fn native_menus(&self) -> bool {
         cfg!(target_os = "macos")
     }
@@ -4391,29 +4400,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn arc_themes(&self) -> futures::channel::oneshot::Receiver<Vec<ardia_ui::ArcThemeChoice>> {
-        let (answer, reply) = futures::channel::oneshot::channel();
-        let home = crate::import::user_home();
-        let spawned = std::thread::Builder::new()
-            .name("arc-themes".into())
-            .spawn(move || {
-                let spaces = home
-                    .map(|home| crate::arc_themes::read_spaces(&home))
-                    .unwrap_or_default();
-                let choices = spaces
-                    .into_iter()
-                    .map(|space| ardia_ui::ArcThemeChoice {
-                        title: space.title(),
-                        swatch: crate::arc_themes::accent_rgb(&space.theme),
-                        id: space.id,
-                        theme: space.theme,
-                    })
-                    .collect();
-                let _ = answer.send(choices);
-            });
-        if let Err(error) = spawned {
-            log::warn!("couldn't start the Arc theme reader: {error}");
-        }
-        reply
+        crate::arc_themes::choices()
     }
 
     fn page_favicon(&self, profile: &ProfileId, url: &str) -> Option<Arc<gpui::RenderImage>> {

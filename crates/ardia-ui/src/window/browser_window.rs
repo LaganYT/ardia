@@ -797,7 +797,8 @@ impl BrowserWindowView {
         } else {
             self.look.ink()
         };
-        let mut style = InputStyle::command(look, FieldSurface::Field, look.points(13.));
+        let size = look.points(crate::primitives::tokens::type_size::body());
+        let mut style = InputStyle::command(look, FieldSurface::Field, size);
         style.text = look.p.text;
         style
     }
@@ -1135,6 +1136,9 @@ impl BrowserWindowView {
                 _ => 1.0,
             };
             self.shown_profile = browser.profile_id.clone();
+            if from.is_some() && to.is_some() {
+                crate::primitives::haptics::space_switch_tick();
+            }
             crate::press_telemetry::profile_switched(&browser, self.state.profiles.len(), window);
             crate::sidebar::drag::note_profile_shown(self.window_id.as_str(), &browser.profile_id);
             let animate = !self.reduce_motion(cx);
@@ -1814,6 +1818,7 @@ impl BrowserWindowView {
             }
             Msg::Rename(target) => self.start_rename(target, window, cx),
             Msg::EdgeHover(hovered) => self.sidebar_edge_strip(hovered, window, cx),
+            Msg::EdgeLeftOuterEdge => self.sidebar_edge_left_outer_edge(window, cx),
             Msg::PaneHover(pane) => {
                 if self.pane_hover != pane {
                     self.pane_hover = pane;
@@ -5464,6 +5469,7 @@ impl Render for BrowserWindowView {
         crate::sidebar::drag::note_frame();
         let glows = crate::ntp::GlowPass::begin();
         let root = self.render_root(window, cx);
+        crate::pages::downloads::probe_files_after_draw(cx);
         self.follow_glow(glows.end(), window, cx);
         self.resume_switch_redraw_for_late_glide(window, cx);
         if self.switcher_took_page_focus
@@ -5634,9 +5640,9 @@ impl BrowserWindowView {
             .as_ref()
             .map(|tab| self.host.page_overlay(tab))
             .unwrap_or_default();
-        let pill_room = layout.toolbar <= 0.0
-            && !(layout.sidebar_shows_address() && layout.sidebar.is_some())
-            && browser.kind != ardia_state::windows::WindowKind::LittleArdia;
+        let pill_room =
+            crate::window::page_overlays::loading_glow_room(&layout, collapsed_toolbar.is_some())
+                && browser.kind != ardia_state::windows::WindowKind::LittleArdia;
         let active_tab = state.active_tab(self.window_id.as_str());
         let overlay_motion = self.overlays.sync(
             OverlayInput {

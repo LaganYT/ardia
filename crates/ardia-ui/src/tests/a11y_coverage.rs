@@ -157,7 +157,7 @@ const OLD: &[Old] = &[
         "media/SharePicker.tsx",
         "{card.title}",
         S::SharePicker,
-        Role::Button,
+        Role::RadioButton,
         Exactly("Entire Screen"),
     ),
     old(
@@ -850,7 +850,7 @@ const OLD: &[Old] = &[
         "ui/Segmented.tsx",
         "{option.title}",
         S::GeneralFull,
-        Role::Button,
+        Role::RadioButton,
         Exactly("Stable"),
     ),
     old(

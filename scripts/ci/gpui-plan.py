@@ -55,7 +55,7 @@ MOBILE_ONLY = frozenset({"ardia-mobile", "ardia-mobile-store", "ardia-uniffi-bin
 MOBILE_ONLY_PATHS = ("crates/ardia-mobile/*", "crates/ardia-mobile-store/*", "crates/ardia-uniffi-bindgen/*")
 ALL_OS = frozenset(BACKENDS)
 LINUX_SHARDS = 5
-WINDOWS_SHARDS = 4
+WINDOWS_SHARDS = 5
 BRACE_TOKEN = re.compile(r'''[{}"']|/[*/]|b?r#*"|b"''')
 CFG = re.compile(r'#(!?)\[cfg\(([^\]]+)\)\]|\bcfg(?:_attr)?!?\(|CARGO_CFG_TARGET_(?:OS|FAMILY)\b[^\n]*')
 CFG_TOKEN = re.compile(r'\w+|"(?:[^"\\]|\\.)*"|[(),=]')
@@ -745,7 +745,8 @@ def plan(packages, paths, full=False, changes=None, land=False):
     linux_unify_names = names_for("linux", unify_scope_for(linux_scope)) if linux else set()
     macos_unify_names = names_for("macos", unify_scope_for(macos_scope)) if macos else set()
     windows_unify_names = names_for("windows", unify_scope_for(windows_scope)) if windows_any else set()
-    windows_tests = "all" if full or "windows" in native else "focused" if windows_tests_run else "none"
+    windows_covered_by_linux = linux and (windows_names - {"gpui_windows"}) <= linux_names
+    windows_tests = "all" if windows_tests_run and not windows_covered_by_linux else "focused" if windows_tests_run else "none"
     linux_shards = shard_list(linux_names, LINUX_SHARDS, full=full) if linux else [1]
     windows_shards = shard_list(windows_names, WINDOWS_SHARDS, full=full) if windows_tests == "all" else [1]
     return {

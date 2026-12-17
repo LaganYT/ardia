@@ -164,6 +164,22 @@ impl Drop for SteppedClock {
 
 pub const CLICK_REACH: std::time::Duration = std::time::Duration::from_millis(200);
 
+pub struct DrawnPlatform;
+
+impl DrawnPlatform {
+    pub fn on(cx: &mut TestAppContext, platform: ardia_state::platform::Platform) -> Self {
+        cx.update(|cx| crate::platform::set(platform, cx));
+        crate::window::caption_buttons::draw_as(Some(platform));
+        Self
+    }
+}
+
+impl Drop for DrawnPlatform {
+    fn drop(&mut self) {
+        crate::window::caption_buttons::draw_as(None);
+    }
+}
+
 pub struct Browser {
     pub host: Arc<MockUiHost>,
     pub window: WindowId,
@@ -173,6 +189,19 @@ pub struct Browser {
 impl Browser {
     pub fn open(cx: &mut TestAppContext) -> Browser {
         Self::open_with(cx, |_| {})
+    }
+
+    pub fn open_on(cx: &mut TestAppContext, platform: ardia_state::platform::Platform) -> Browser {
+        Self::open_on_with(cx, platform, |_| {})
+    }
+
+    pub fn open_on_with(
+        cx: &mut TestAppContext,
+        platform: ardia_state::platform::Platform,
+        prepare: impl FnOnce(&MockUiHost),
+    ) -> Browser {
+        cx.update(|cx| crate::platform::set(platform, cx));
+        Self::open_with(cx, prepare)
     }
 
     pub fn open_with(cx: &mut TestAppContext, prepare: impl FnOnce(&MockUiHost)) -> Browser {
@@ -193,7 +222,6 @@ impl Browser {
         Self::show(cx, host, window)
     }
 
-    #[cfg(target_os = "macos")]
     pub fn reopened(self, cx: &mut TestAppContext) -> Browser {
         let doc = match self.state().to_session_value() {
             serde_json::Value::Object(doc) => doc,
@@ -433,7 +461,7 @@ impl Browser {
     }
 
     pub fn open_history_by_keyboard(&self, cx: &mut TestAppContext) {
-        let keys = if ardia_state::shortcuts::Platform::current().is_mac() {
+        let keys = if cx.read(crate::platform::current).is_mac() {
             "cmd-y"
         } else {
             "cmd-h"
@@ -442,7 +470,8 @@ impl Browser {
     }
 
     pub fn keys(&self, cx: &mut TestAppContext, keys: &str) {
-        cx.simulate_keystrokes(self.handle.into(), &chord(keys));
+        let platform = cx.read(crate::platform::current);
+        cx.simulate_keystrokes(self.handle.into(), &chord_on(platform, keys));
         cx.run_until_parked();
     }
 
@@ -535,6 +564,23 @@ impl Browser {
             still = if now == last && !moving { still + 1 } else { 0 };
             last = now;
         }
+    }
+
+    pub fn settle_tiles(&self, cx: &mut TestAppContext) {
+        let frame = std::time::Duration::from_millis(16);
+        self.redraw(cx);
+        for _ in 0..60 {
+            if !crate::sidebar::tile_transition::in_motion(self.window.as_str()) {
+                return;
+            }
+            if crate::sidebar::motion_clock::stepped() {
+                crate::sidebar::motion_clock::advance(frame);
+            } else {
+                std::thread::sleep(frame);
+            }
+            self.redraw(cx);
+        }
+        panic!("the top app sweep never came to rest");
     }
 
     pub fn strip_moving(&self) -> bool {
@@ -766,7 +812,7 @@ pub fn float_the_sidebar(browser: &Browser, cx: &mut TestAppContext) {
     browser
         .handle
         .update(cx, |view, window, cx| {
-            view.dock.snap(0.0);
+            view.snap_dock(0.0);
             view.handle(crate::msg::Msg::EdgeHover(true), window, cx);
             view.peek.snap(1.0);
         })

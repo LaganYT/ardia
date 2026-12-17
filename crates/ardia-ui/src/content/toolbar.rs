@@ -25,12 +25,14 @@ use crate::primitives::theme_bridge::hsla;
 use crate::window::chrome::Chrome;
 use crate::window::layout::Rect;
 
+mod little_extensions;
 mod pane;
 mod trailing;
 
 use crate::chrome_slots::{self, SlotId};
 use trailing::{leading_width, slot_needed, trailing, trailing_row};
 
+pub(crate) use little_extensions::LittleExtensions;
 use pane::pane_buttons;
 pub use pane::{
     PaneBadges, PaneControlLook, PaneOverflow, empty_pane_height, has_lower_row, lower_pane_bar,
@@ -73,7 +75,8 @@ pub fn incognito_cue_placement(c: &Chrome) -> IncognitoCuePlacement {
         return IncognitoCuePlacement::TabStrip;
     }
     let has_toolbar_row = c.layout.toolbar_row > 0.0;
-    let docked_sidebar = rect_on_screen(c.layout.sidebar, c.layout.width);
+    let docked_sidebar =
+        c.layout.sidebar_uncovered() && rect_on_screen(c.layout.sidebar, c.layout.width);
     let peek_sidebar = rect_on_screen(c.layout.peek, c.layout.width);
     let sidebar_shows_field = c.layout.sidebar_field || crate::sidebar::footer::bottom_field(c);
     let sidebar_header_can_show =
@@ -651,7 +654,12 @@ pub fn page_action(c: &Chrome, tab: &Tab) -> PageAction {
                 "bookmarkPage",
             )
         }
-        AddressBarAction::Share if cfg!(target_os = "macos") && on_site() => {
+        AddressBarAction::Share
+            if ardia_state::platform::PlatformProfile::current()
+                .capabilities
+                .address_bar_share()
+                && on_site() =>
+        {
             action("url-share", "field-share", Icon::Share, "Share…", "share")
         }
         AddressBarAction::FindOnPage if on_site() => action(
@@ -1718,7 +1726,12 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
             window,
             key,
             || {
-                let right = (cfg!(target_os = "linux") && pane.upper)
+                let right = (ardia_state::platform::PlatformProfile::for_os(
+                    crate::window::caption_buttons::platform(),
+                )
+                .capabilities
+                .toolbar_right_menu()
+                    && pane.upper)
                     .then(window_menu::ToolbarRight::default);
                 div()
                     .relative()

@@ -159,7 +159,7 @@ pub fn shortcut_of_on(platform: Platform, keystroke: &Keystroke) -> Option<Short
     ))
 }
 
-pub use delete_profile::delete_profile_question;
+pub use delete_profile::{delete_profile_question, delete_profile_question_on};
 pub use destination::{SettingsDestination, request};
 
 pub fn request_pane(pane: Pane, cx: &mut App) {
@@ -353,6 +353,11 @@ impl SettingsWindowView {
             cx.subscribe_in(&container_name, window, Self::on_container_name),
             cx.subscribe_in(&site_input, window, Self::on_site_input),
             cx.observe_window_appearance(window, |this, window, cx| {
+                this.sync(Topics::ALL, window, cx)
+            }),
+            cx.observe_global_in::<gpui::HotReloadGeneration>(window, |this, window, cx| {
+                crate::look::clear_dev_caches();
+                this.look.forget();
                 this.sync(Topics::ALL, window, cx)
             }),
             cx.observe_button_layout_changed(window, |this, _, cx| {

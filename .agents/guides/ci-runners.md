@@ -18,8 +18,10 @@ Linux jobs pin `ubuntu-24.04`, the release Blacksmith's `ubuntu-2404` image mirr
 26.04 now, whose system binaries link libraries the Linux packaging tests don't map (`libselinux.so.1`,
 `libsystemd.so.0`). `ubuntu-latest` and `macos-15` stay allowed for a job that has been checked on them.
 
-In `gpui.yml`, the scope job runs `gpui-tests.test.py` and then plans crates with `gpui-plan.py`, which parses the
-workspace `Cargo.toml` manifests directly via Python's `tomllib` so `plan` does not install the pinned Rust toolchain.
+In `gpui.yml`, the scope job plans crates with `gpui-plan.py`, which parses the workspace `Cargo.toml` manifests
+directly via Python's `tomllib` so `plan` does not install the pinned Rust toolchain. On pushes and pull requests
+that change `crates/`, `scripts/ci/gpui-*` or `gpui.yml`, `GPUI planner tests` runs `gpui-tests.test.py` on
+`ubuntu-24.04` alongside the builds. `GPUI crates` checks its result against the scope job's `run_planner_tests` output.
 The test suite's Cargo cache probe builds an offline scratch workspace under the runner's temporary directory with the
 runner's default Cargo.
 
@@ -40,7 +42,7 @@ runners with fewer than 6 cores `gpui-tests.py` builds the test binaries before 
 | - | - |
 | `blacksmith-32vcpu-ubuntu-2404` | `engine-ci.yml` `pr-tree` and `main-tree`, `engine-seed-tree.yml` `chunk`, `engine-series-base.yml` `pack-linux` |
 | `blacksmith-16vcpu-ubuntu-2404` | `linux.yml` `gpui-x64` (x64) for full and release builds (`full == 'true'` or `inputs.version != ''`), `android-release.yml` `release` |
-| `blacksmith-16vcpu-ubuntu-2404-arm` | `linux.yml` `gpui-x64` (arm64) whenever it builds the packages (on arm64/engine/packaging `main` pushes, releases, `full-ci`, and `prebuilt-engines-linux-arm64.tsv` changes) |
+| `blacksmith-16vcpu-ubuntu-2404-arm` | `linux.yml` `gpui-arm64` whenever it builds the packages (on arm64/engine/packaging `main` pushes, releases, `full-ci`, and `prebuilt-engines-linux-arm64.tsv` changes) |
 | `blacksmith-8vcpu-ubuntu-2404` | `gpui.yml` `linux` (build-only with sticky disk + `CARGO_INCREMENTAL=1`, fanning shards to free `ubuntu-24.04`), `linux.yml` `gpui-x64` (x64 fast `FAST_CI=1` builds with sticky disk; verification offloaded to free `ubuntu-24.04`) |
 | `blacksmith-4vcpu-ubuntu-2404` | `gpui.yml` `lint` and `windows-lint` (sticky disks + `CARGO_INCREMENTAL=1`, finishing well ahead of the GPUI critical path at half the 8-vCPU rate) |
 | `blacksmith-2vcpu-ubuntu-2404` | `engine-ci.yml` `keepalive` (Mon/Thu sticky-disk mount without repo checkout) |

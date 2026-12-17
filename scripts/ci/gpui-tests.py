@@ -27,8 +27,7 @@ SUMMARY = re.compile(
     re.MULTILINE,
 )
 PATH_MOD_DECL = re.compile(
-    r'#\[path\s*=\s*"([^"]+)"\]\s*'
-    r'(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z0-9_]+)\s*;'
+    r'((?:#\[[^\]]*\]\s*)+)(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z0-9_]+)\s*;'
 )
 TEST_FN = re.compile(
     r'((?:#\[[^\]]*\]\s*)+)(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z0-9_]+)\s*\('
@@ -77,11 +76,26 @@ WINDOWS_RACE_LAB_THREADS = 2
 LIBTEST_CHUNK_TESTS = 4
 LIBTEST_RACE_CHUNK_TESTS = 1
 LIBTEST_SINGLETON_WEIGHTS = (
+    ("tests::titlebar_double_click_targets::double_clicking_any_top_bar_control_high_or_centred_never_zooms", 1000),
+    ("tests::top_apps_boundary::a_row_swept_across_", 1000),
     ("race_lab::control_writes::class6_a_reply_only_writes_while_its_request_is_still_the_latest", 900),
-    ("tests::titlebar_double_click_targets::double_clicking_any_top_bar_control_high_or_centred_never_zooms", 600),
+    ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_folds_in_the_sidebar", 700),
+    ("gpui_chaos_isolation::seeded_shared_top_apps_and_link_isolation", 520),
     ("adopt::tests::backup_manifest_scan_and_partial_limits_are_enforced", 500),
-    ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_folds_in_the_sidebar", 350),
-    ("tests::top_apps_boundary::a_row_swept_across_", 250),
+    ("store::a_stale_base_is_refused_so_a_dispatch_in_between_is_never_lost", 500),
+    ("tests::top_apps_boundary::a_row_held_at_the_edge_of_six_top_apps_", 480),
+    ("groups_placement_io_scale::scale_benchmarks_groups_placement_cycle_pin_unload_and_bookmarks", 440),
+    ("store::harness::scenarios::the_store_keeps_every_invariant_at_every_crash_point_and_failed_write", 400),
+    ("reduce_scale::a_page_update_and_a_tab_switch_cost_at_scale", 340),
+    ("store::harness::scenarios::migrating_each_legacy_shape_keeps_the_safety_invariants_at_every_crash_point", 300),
+    ("tests::config_matrix::the_fast_matrix_matches_its_baseline_for_", 250),
+    ("tests::top_apps_scale::top_apps_keep_their_columns_", 240),
+    ("fast::tests::layers_oracle::frames_drawn_through_scroll_layers_", 220),
+    ("fast::tests::layers_oracle::list_frames_drawn_through_scroll_layers_", 220),
+    ("fast::tests::layers_oracle::accessibility_trees_built_through_scroll_layers_", 220),
+    ("tests::titlebar_double_click_targets::right_clicking_top_bar_controls_does_not_open_the_window_menu", 200),
+    ("action_sequences::any_sequence_of_actions_keeps_the_state_consistent", 200),
+    ("fast::tests::oracle::incremental_", 150),
     ("tests::nested_fold::nested_folds_of_400_tabs_", 150),
     ("race_lab::control_writes::", 120),
     ("race_lab::", 40),
@@ -96,7 +110,7 @@ WINDOWS_HARNESS_WEIGHTS = {
 WINDOWS_CHECKS_WEIGHT = 360
 LIBTEST_SECRET_SERVICE_WEIGHT = 8
 LIBTEST_CHUNK_CHARS = 12000
-LIBTEST_SLOW_SECONDS = 60
+LIBTEST_SLOW_SECONDS = 5
 LIBTEST_STARTED = re.compile(r"^test (\S+)(?: - [a-z ]+)? \.\.\. ", re.MULTILINE)
 LIBTEST_OUTCOME = re.compile(r"^test (\S+)(?: - [a-z ]+)? \.\.\. (ok|FAILED|ignored)\b", re.MULTILINE)
 UTF8_OUTPUT = {"encoding": "utf-8", "errors": "replace"}
@@ -490,12 +504,8 @@ def inline_mod_spans(text):
     return spans
 
 
-def enclosing_mod_prefix(base_mod, spans, pos):
-    parts = [base_mod] if base_mod else []
-    for start, end, name in spans:
-        if start < pos < end:
-            parts.append(name)
-    return "::".join(parts)
+def enclosing_mod_parts(spans, pos):
+    return [name for start, end, name in spans if start < pos < end]
 
 
 def module_prefix_for(root, filepath):
@@ -506,33 +516,52 @@ def module_prefix_for(root, filepath):
     return "::".join(parts)
 
 
-def resolve_mod_prefixes(root, files):
-    prefixes = {filepath.resolve(): module_prefix_for(root, filepath) for filepath in files}
-    edges = []
-    for filepath in files:
-        text = filepath.read_text(encoding="utf-8")
-        if "#[path" not in text:
+def resolve_mod_prefixes(root, files, platform=None):
+    planner = planner_cfg_helpers()
+    root = root.resolve()
+    parents = {filepath.resolve(): set() for filepath in files}
+    for owner in parents:
+        text = owner.read_text(encoding="utf-8")
+        declarations = [match for match in planner.MODULE.finditer(text) if match[2] == ";"]
+        if not declarations:
             continue
-        owner = filepath.resolve()
-        for match in PATH_MOD_DECL.finditer(text):
-            rel, name = match.group(1), match.group(2)
-            candidate = (filepath.parent / rel).resolve()
-            if not candidate.exists():
-                alt = (filepath.parent / filepath.stem / rel).resolve()
-                if alt.exists():
-                    candidate = alt
-            if candidate in prefixes:
-                edges.append((owner, candidate, name))
-    for _ in range(len(edges) + 1):
-        changed = False
-        for owner, target, name in edges:
-            parent = prefixes[owner]
-            mapped = f"{parent}::{name}" if parent else name
-            if prefixes[target] != mapped:
-                prefixes[target] = mapped
-                changed = True
-        if not changed:
-            break
+        folder = owner.parent if owner.stem in {"mod", "lib", "main"} else owner.with_suffix("")
+        spans = inline_mod_spans(text)
+        for match in declarations:
+            name = match[1]
+            attrs = planner.attributes_before(text, match.start())
+            enclosing = enclosing_mod_parts(spans, match.start())
+            scope = folder.joinpath(*enclosing)
+            for rel, platforms in planner.module_paths(attrs):
+                if not platforms or (platform and platform not in platforms):
+                    continue
+                if rel:
+                    candidate = ((scope if enclosing else owner.parent) / rel).resolve()
+                    if candidate not in parents:
+                        candidate = (scope / rel).resolve()
+                else:
+                    candidate = scope / f"{name}.rs"
+                    if candidate not in parents:
+                        candidate = scope / name / "mod.rs"
+                if candidate in parents:
+                    parents[candidate].add((owner, "::".join([*enclosing, name])))
+
+    prefixes = {}
+
+    def resolve(path, visiting):
+        if path in visiting:
+            return set()
+        if path not in prefixes:
+            mapped = {
+                f"{parent}::{name}" if parent else name
+                for owner, name in parents[path]
+                for parent in resolve(owner, visiting | {path})
+            }
+            prefixes[path] = mapped or {module_prefix_for(root, path)}
+        return prefixes[path]
+
+    for path in parents:
+        resolve(path, set())
     return prefixes
 
 
@@ -546,21 +575,26 @@ def planner_cfg_helpers():
         spec = importlib.util.spec_from_file_location("gpui_plan_cfg", Path(__file__).with_name("gpui-plan.py"))
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        _PLANNER_CFG = (module.cfg_platforms, module.balanced_parens, module.first_arg)
+        _PLANNER_CFG = module
     return _PLANNER_CFG
 
 
-def text_has_platform_cfg(text, platform, cfg_platforms, balanced_parens, first_arg):
+def selects_platform(platforms, platform):
+    return platform in platforms and (platform != "macos" or "linux" not in platforms)
+
+
+def text_has_platform_cfg(text, platform):
+    planner = planner_cfg_helpers()
     for match in re.finditer(r'#!?\[cfg\(([^\]]+)\)\]|\bcfg(?:_attr)?!?\(', text):
         raw = match.group(0)
         if match.group(1) is not None:
             cond = match.group(1)
         else:
-            close = balanced_parens(text, match.end() - 1)
+            close = planner.balanced_parens(text, match.end() - 1)
             inner = text[match.end():close]
-            cond = first_arg(inner) if raw.startswith("cfg_attr") else inner
-        platforms = cfg_platforms(cond)
-        if platform in platforms:
+            cond = planner.first_arg(inner) if raw.startswith("cfg_attr") else inner
+        platforms = planner.cfg_platforms(cond)
+        if selects_platform(platforms, platform):
             return True
         if raw.startswith("cfg!") and platforms and ("linux" in platforms) != (platform in platforms):
             return True
@@ -568,53 +602,71 @@ def text_has_platform_cfg(text, platform, cfg_platforms, balanced_parens, first_
 
 
 def scan_source_tree(root, platform):
-    cfg_platforms, balanced_parens, first_arg = planner_cfg_helpers()
-    cfg_attr = re.compile(r'#(!?)\[cfg\(([^\]]+)\)\]')
+    planner = planner_cfg_helpers()
+    cfg_attr = re.compile(r'#(!?)\[cfg(_attr)?\(([^\]]+)\)\]')
     mod_after = re.compile(r'\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*[;{]')
     prefixes = set()
     direct_tests = set()
     if not root.exists():
         return prefixes, direct_tests
     files = [root] if root.is_file() else sorted(root.rglob("*.rs"))
-    mod_prefixes = {root.resolve(): ""} if root.is_file() else resolve_mod_prefixes(root, files)
+    mod_prefixes = {root.resolve(): {""}} if root.is_file() else resolve_mod_prefixes(root, files, platform)
     for filepath in files:
         text = filepath.read_text(encoding="utf-8")
         if "cfg" not in text and not (platform == "windows" and "include_str!" in text):
             continue
-        base_mod = mod_prefixes[filepath.resolve()]
+        bases = mod_prefixes[filepath.resolve()]
         spans = inline_mod_spans(text)
+
+        def owners(pos, *suffix):
+            parts = enclosing_mod_parts(spans, pos)
+            for base in bases:
+                yield "::".join(filter(None, (base, *parts, *suffix)))
+
+        if "cfg_attr" in text and "path" in text:
+            for match in PATH_MOD_DECL.finditer(text):
+                attrs, name = match.groups()
+                if "cfg_attr" not in attrs:
+                    continue
+                if any(targets != planner.ALL_OS and selects_platform(targets, platform) for _, targets in planner.module_paths(attrs)):
+                    prefixes.update(f"{owner}::" for owner in owners(match.start(), name))
         for match in cfg_attr.finditer(text):
-            if platform not in cfg_platforms(match.group(2)):
+            inner, conditional, condition = match.groups()
+            if conditional:
+                if platform != "macos":
+                    continue
+                condition = planner.first_arg(condition)
+            if not selects_platform(planner.cfg_platforms(condition), platform):
                 continue
-            if match.group(1) == "!":
-                prefixes.add(f"{base_mod}::" if base_mod else "")
+            if inner:
+                prefixes.update(f"{base}::" if base else "" for base in bases)
                 break
             followed = mod_after.match(text, match.end())
             if followed:
-                name = followed.group(1)
-                owner = enclosing_mod_prefix(base_mod, spans, match.start())
-                sub = f"{owner}::{name}::" if owner else f"{name}::"
-                prefixes.add(sub)
+                prefixes.update(f"{owner}::" for owner in owners(match.start(), followed.group(1)))
         if "macro_rules!" in text and f'cfg!(target_os = "{platform}")' in text:
-            prefixes.add(f"{base_mod}::" if base_mod else "")
+            prefixes.update(f"{base}::" if base else "" for base in bases)
         for match in TEST_FN.finditer(text):
             attrs, fn_name = match.group(1), match.group(2)
             if not TEST_ATTR.search(attrs):
                 continue
-            owner = enclosing_mod_prefix(base_mod, spans, match.start())
-            if text_has_platform_cfg(attrs, platform, cfg_platforms, balanced_parens, first_arg):
-                direct_tests.add((owner, fn_name))
+            if text_has_platform_cfg(attrs, platform):
+                direct_tests.update((owner, fn_name) for owner in owners(match.start()))
                 continue
             open_pos = text.find("{", match.end())
             body = brace_body(text, open_pos) if open_pos != -1 else ""
-            if text_has_platform_cfg(body, platform, cfg_platforms, balanced_parens, first_arg) or (platform == "windows" and re.search(r'include_str!\("[^"]*scripts/(windows/|release/windows-)', body)):
-                direct_tests.add((owner, fn_name))
+            if text_has_platform_cfg(body, platform) or (platform == "windows" and re.search(r'include_str!\("[^"]*scripts/(windows/|release/windows-)', body)):
+                direct_tests.update((owner, fn_name) for owner in owners(match.start()))
     return prefixes, direct_tests
 
 
 def discover_selectors(package, root=REPO, *, platform="macos"):
     crate_dir = package_dir(package, root)
     src_prefixes, src_tests = scan_source_tree(crate_dir / "src", platform)
+    if platform == "macos" and package == "ardia-fs":
+        src_prefixes.update({"atomic::", "beneath::", "file_coordination::", "opened_file::", "posix::"})
+    if platform == "macos" and package == "ardia-sync":
+        src_tests.add(("tests", "vault_creation_write_and_read_safety_guards"))
     targets = {package.replace("-", "_"): (src_prefixes, src_tests)}
     tests_dir = crate_dir / "tests"
     if tests_dir.exists():
@@ -624,6 +676,10 @@ def discover_selectors(package, root=REPO, *, platform="macos"):
             elif entry.is_file() and entry.suffix == ".rs":
                 targets[entry.stem] = scan_source_tree(entry, platform)
     return targets
+
+
+def focused_target(selected, target):
+    return selected is None or any(selected.get(target, ()))
 
 
 def is_selected(target_selectors, target, test_name):
@@ -660,7 +716,9 @@ def partition_flags(partition):
     return ["--partition", partition] if partition else []
 
 
-def list_nextest(flags, allowed_packages=None, custom_harnesses=(), filter_expr=None, partition=None, *, archive_file=None):
+def list_nextest(
+    flags, allowed_packages=None, custom_harnesses=(), filter_expr=None, partition=None, *, archive_file=None, selectors=None,
+):
     if archive_file is not None:
         command = [
             "cargo-nextest", "nextest", "list",
@@ -681,6 +739,8 @@ def list_nextest(flags, allowed_packages=None, custom_harnesses=(), filter_expr=
         package, target = suite["package-name"], suite["binary-name"]
         if allowed_packages is not None and package not in allowed_packages:
             continue
+        if selectors is not None and not focused_target(selectors[package], target):
+            continue
         if (package, target) in custom_set:
             continue
         allowed_binaries.append(binary_id)
@@ -694,15 +754,20 @@ def list_nextest(flags, allowed_packages=None, custom_harnesses=(), filter_expr=
     return data, expected, ignored, identities, sorted(allowed_binaries)
 
 
-def nextest_config(junit, *, serial_bundle_script=False):
-    serial = {"serial-secret-service": "test(secret_service)"}
+def nextest_serial_groups(serial_bundle_script):
+    serial = {"serial-secret-service": "secret_service"}
     if serial_bundle_script:
-        serial["serial-bundle-script"] = "test(bundle_script::)"
+        serial["serial-bundle-script"] = "bundle_script::"
+    return serial
+
+
+def nextest_config(junit, *, serial_bundle_script=False):
+    serial = nextest_serial_groups(serial_bundle_script)
     parts = [f"[profile.ci.junit]\npath = {json.dumps(str(junit))}\n"]
     parts += [f"[test-groups.{group}]\nmax-threads = 1\n" for group in serial]
     parts += [
-        f"[[profile.ci.overrides]]\nfilter = {json.dumps(expr)}\ntest-group = {json.dumps(group)}\n"
-        for group, expr in serial.items()
+        f'[[profile.ci.overrides]]\nfilter = "test({pattern})"\ntest-group = {json.dumps(group)}\n'
+        for group, pattern in serial.items()
     ]
     return "\n".join(parts)
 
@@ -1043,9 +1108,9 @@ def run_libtest_job(job):
     )
 
 
-def run_libtest_jobs(jobs, *, workers, race_limit, run_job=None):
+def run_libtest_jobs(jobs, *, workers, race_limit, race_first=True, run_job=None):
     run_job = run_job or run_libtest_job
-    pending = sorted(jobs, key=lambda job: (not job.race, -job.weight, -len(job.names)))
+    pending = sorted(jobs, key=lambda job: (race_first and not job.race, -job.weight, -len(job.names)))
     ready = threading.Condition()
     running_races = [0]
     passed, failures = set(), []
@@ -1249,7 +1314,7 @@ def run_linux(
             f"in {len(jobs)} of {len(every_job)} libtest chunks on {workers} workers",
             flush=True,
         )
-        passed = run_libtest_jobs(jobs, workers=workers, race_limit=1) if jobs else set()
+        passed = run_libtest_jobs(jobs, workers=workers, race_limit=1, race_first=False) if jobs else set()
         if passed != expected:
             raise ValueError(f"linux: missing {sorted(expected - passed)}, unexpected {sorted(passed - expected)}")
         run_here = harnesses if last else []
@@ -1448,39 +1513,39 @@ def windows_tests_manifest(packages, harnesses, executables, standard, doctests,
     }
 
 
-def windows_named_batches(workspace, libs, named):
-    available = {
-        pkg: {(f"--{kind}", target["name"]) for target in workspace[pkg]["targets"]
-              for kind in target["kind"] if kind in ("bin", "test")}
-        for pkg in libs | named.keys()
-    }
+def focused_named_batches(workspace, unified, named, *, include_lib, platform, root):
     targets = set().union(*named.values())
+    blocked = {pair: set() for pair in targets}
+    for pkg in unified:
+        for target in workspace[pkg]["targets"]:
+            for kind in target["kind"]:
+                pair = (f"--{kind}", target["name"])
+                if pair not in targets or pair in named.get(pkg, ()):
+                    continue
+                path = repo_relative(target["src_path"], root)
+                if planner_cfg_helpers().platform_path(path) not in (None, platform) or (
+                    kind == "test" and target["name"] in manifest_custom_harnesses(pkg, root=root)
+                ):
+                    blocked[pair].add(pkg)
 
-    def compatible_libs(owners, flags):
-        return owners | {pkg for pkg in libs if not available[pkg] & flags}
-
-    if any((available[pkg] & targets) != wanted for pkg, wanted in named.items()):
-        for pkg, wanted in sorted(named.items()):
-            yield compatible_libs({pkg}, wanted), wanted
-    elif targets:
-        yield compatible_libs(set(named), targets), targets
+    batches = {frozenset(unified): [("--lib",)]} if include_lib else {}
+    for pair in sorted(targets):
+        batch = frozenset(unified - blocked[pair])
+        batches.setdefault(batch, []).append(pair)
+    return batches
 
 
-def build_focused_windows_tests(packages, harnesses, *, unify_packages=(), root=REPO, **options):
-    workspace = workspace_packages()
-    manifest_names = workspace_manifest_names(workspace)
+def focused_test_batches(workspace, packages, harnesses, selectors, *, platform, root=REPO):
     allowed = set(packages)
     libs = set()
     named = {}
     for pkg, target in harnesses:
         named.setdefault(pkg, set()).add(("--test", target))
-    for pkg in sorted(allowed | set(unify_packages or ())):
-        native = pkg == "gpui_windows"
-        selectors = {} if native else discover_selectors(pkg, root=root, platform="windows")
+    for pkg, selected in selectors.items():
         custom = manifest_custom_harnesses(pkg, root=root) if pkg in allowed else set()
         for target in workspace[pkg]["targets"]:
             name, kinds = target["name"], target["kind"]
-            if not native and not any(selectors.get(name, ())):
+            if not focused_target(selected, name):
                 continue
             if "test" in kinds:
                 if pkg in allowed and name not in custom:
@@ -1491,23 +1556,44 @@ def build_focused_windows_tests(packages, harnesses, *, unify_packages=(), root=
             elif set(kinds).intersection({"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}):
                 libs.add(pkg)
 
-    def focused_flags(batch):
-        return package_flags(batch, [pair for pair in WINDOWS_HARNESSES if pair[0] in batch])
+    unified = libs | set(named) | {pkg for pkg, selected in selectors.items() if selected is None}
+    batches = focused_named_batches(workspace, unified, named, include_lib=bool(libs & allowed), platform=platform, root=root)
+    for batch, targets in batches.items():
+        expected = [pair for pair in harnesses if pair[0] in batch and ("--test", pair[1]) in targets]
+        yield batch, [arg for target in targets for arg in target], expected
 
+
+def focused_selectors(packages, unify_packages, platform, native, *, root=REPO):
+    return {
+        pkg: None if pkg in native else discover_selectors(pkg, root=root, platform=platform)
+        for pkg in sorted(set(packages) | set(unify_packages or ()))
+    }
+
+
+def build_focused_windows_tests(packages, harnesses, *, unify_packages=(), root=REPO, **options):
+    workspace = workspace_packages()
+    manifest_names = workspace_manifest_names(workspace)
+    selectors = focused_selectors(packages, unify_packages, "windows", {"gpui_windows"}, root=root)
     standard = []
     executables = {}
-    if libs:
-        _, standard = build_all_tests(
-            focused_flags(libs), target_flags=["--lib"], manifest_names=manifest_names, **options,
-        )
-    for batch, targets in windows_named_batches(workspace, libs, named):
-        expected = [pair for pair in harnesses if pair[0] in batch and ("--test", pair[1]) in targets]
+    allowed = set(packages)
+    runtime = options.get("runtime")
+    for batch, targets, expected in focused_test_batches(
+        workspace, packages, harnesses, selectors, platform="windows", root=root,
+    ):
+        flags = package_flags(batch, [pair for pair in WINDOWS_HARNESSES if pair[0] in batch])
         built, entries = build_all_tests(
-            focused_flags(batch), expected,
-            target_flags=[arg for pair in sorted(targets) for arg in pair], manifest_names=manifest_names, **options,
+            flags, expected, target_flags=targets, manifest_names=manifest_names, **options,
         )
-        executables.update(built)
-        standard.extend(entries)
+        executables.update((pair, built[pair]) for pair in expected)
+        for entry in entries:
+            pkg, target, kinds, exe, _ = entry
+            if "test" in kinds and (pkg, target) in expected:
+                continue
+            if pkg in allowed and focused_target(selectors[pkg], target):
+                standard.append(entry)
+            elif runtime is not None:
+                runtime.discard(exe)
     return executables, standard
 
 
@@ -1756,6 +1842,40 @@ def headless_lanes(executables, headless):
     return lanes
 
 
+def build_macos_tests(packages, harnesses, all_tests, unify_packages, active):
+    if all_tests:
+        flags = package_flags(set(packages) | set(unify_packages or ()), harnesses)
+        executables, _ = build_all_tests(
+            flags, harnesses, require_translate_shim=("ardia-app" in packages), active_executables=active,
+        )
+        return executables, [["--locked", *flags, "--lib", "--bins", "--tests"]], {}
+
+    workspace = workspace_packages()
+    manifest_names = workspace_manifest_names(workspace)
+    selectors = focused_selectors(packages, unify_packages, "macos", MACOS_ONLY_TEST_CRATES)
+    executables = {}
+    batches = []
+    for batch, targets, expected in focused_test_batches(workspace, packages, harnesses, selectors, platform="macos"):
+        flags = package_flags(batch, expected)
+        built, _ = build_all_tests(
+            flags, expected, target_flags=targets, manifest_names=manifest_names, active_executables=active,
+            require_translate_shim=(
+                "ardia-app" in packages and "ardia-app" in batch
+                and ("--lib" in targets or any(pkg == "ardia-app" for pkg, _ in expected))
+            ),
+        )
+        executables.update(built)
+        batches.append(["--locked", *flags, *targets])
+    return executables, batches, selectors
+
+
+def macos_batch_workers(selections):
+    for pattern in nextest_serial_groups(serial_bundle_script=True).values():
+        if sum(any(pattern in name for name in selected) for selected in selections) > 1:
+            return 1
+    return 2
+
+
 def run_macos(
     packages,
     output,
@@ -1769,16 +1889,11 @@ def run_macos(
     prune_stale=False,
 ):
     harnesses = expected_macos_harnesses(packages, run_visual=run_visual, run_attached=run_attached)
-    build_packages = sorted(set(packages) | set(unify_packages or ()))
-    pkg_flags = package_flags(build_packages, harnesses)
-    flags = ["--locked", *pkg_flags, "--lib", "--bins", "--tests"]
     beside = clippy_target_dir is not None and (os.cpu_count() or 1) >= CLIPPY_BESIDE_BUILD_MIN_CPUS
     linting = start_clippy(packages, clippy_target_dir) if beside else None
     active = set() if prune_stale else None
     try:
-        executables, _ = build_all_tests(
-            pkg_flags, harnesses, require_translate_shim=("ardia-app" in packages), active_executables=active,
-        )
+        executables, batches, selectors = build_macos_tests(packages, harnesses, all_tests, unify_packages, active)
     finally:
         if linting is not None:
             failure = sys.exc_info()[0]
@@ -1796,48 +1911,54 @@ def run_macos(
         finish_clippy(start_clippy(packages, clippy_target_dir))
     allowed_packages = set(packages)
     base_filter = standard_nextest_filter(packages)
-    data, expected, ignored, identities, allowed_binaries = list_nextest(
-        flags, allowed_packages=allowed_packages, custom_harnesses=harnesses, filter_expr=base_filter,
-    )
-    nextest_expected = set(expected)
-
-    selectors = {} if all_tests else {pkg: discover_selectors(pkg) for pkg in packages}
-    selected = set()
-    by_binary = {}
-    allowed_set = set(allowed_binaries)
-    for binary_id, suite in data["rust-suites"].items():
-        if binary_id not in allowed_set:
-            continue
-        package, target = suite["package-name"], suite["binary-name"]
-        for test, details in suite["testcases"].items():
-            if details["ignored"]:
-                continue
-            name = f"{package}/{target}/{test}"
-            if all_tests or package in MACOS_ONLY_TEST_CRATES or is_selected(selectors.get(package, {}), target, test):
-                selected.add(name)
-                by_binary.setdefault(binary_id, []).append(test)
+    expected, ignored = set(), set()
+    runs = []
+    for flags in batches:
+        data, inventory, skipped, identities, allowed_binaries = list_nextest(
+            flags, allowed_packages=allowed_packages, custom_harnesses=harnesses, filter_expr=base_filter,
+            selectors=None if all_tests else selectors,
+        )
+        expected.update(inventory)
+        ignored.update(skipped)
+        selected = set()
+        by_binary = {}
+        for binary_id in allowed_binaries:
+            suite = data["rust-suites"][binary_id]
+            package, target = suite["package-name"], suite["binary-name"]
+            for test, details in suite["testcases"].items():
+                if details["ignored"]:
+                    continue
+                if all_tests or selectors[package] is None or is_selected(selectors[package], target, test):
+                    selected.add(f"{package}/{target}/{test}")
+                    by_binary.setdefault(binary_id, []).append(test)
+        if selected:
+            expr = base_filter
+            if not all_tests and (selected != inventory or len(allowed_binaries) != len(data["rust-suites"])):
+                expr = " | ".join(
+                    f"(binary_id(={bid}) & (" + " | ".join(f"test(={t})" for t in tests) + "))"
+                    for bid, tests in by_binary.items()
+                )
+            runs.append((flags, identities, expr, selected))
 
     for package, target in harnesses:
         expected.add(f"{package}/{target}/@harness")
 
     headless, own_lane, serial, attached = split_macos_harnesses(harnesses)
 
-    def run_selected():
-        passed = set()
+    def run_batch(batch):
+        flags, identities, expr, selected = batch
         with tempfile.TemporaryDirectory(prefix="gpui-macos-") as tmp:
-            if selected:
-                if not all_tests and selected != nextest_expected:
-                    parts = [
-                        f"(binary_id(={bid}) & (" + " | ".join(f"test(={t})" for t in tests) + "))"
-                        for bid, tests in by_binary.items()
-                    ]
-                    expr = " | ".join(parts)
-                else:
-                    expr = base_filter
-                passed = run_nextest(flags, identities, Path(tmp), expr=expr, serial_bundle_script=True)
-                if passed != selected:
-                    raise ValueError(f"macos: missing {sorted(selected - passed)}, unexpected {sorted(passed - selected)}")
-        return passed
+            actual = run_nextest(flags, identities, Path(tmp), expr=expr, serial_bundle_script=True)
+        if actual != selected:
+            raise ValueError(f"macos: missing {sorted(selected - actual)}, unexpected {sorted(actual - selected)}")
+        return actual
+
+    def run_selected():
+        if len(runs) < 2:
+            return run_batch(runs[0]) if runs else set()
+        workers = macos_batch_workers([selected for _, _, _, selected in runs])
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            return set().union(*pool.map(run_batch, runs))
 
     lanes = [*headless_lanes(executables, headless), *([harness_job(executables, pair)] for pair in own_lane)]
     passed = run_lanes(lanes, beside=run_selected)

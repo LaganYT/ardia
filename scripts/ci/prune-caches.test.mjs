@@ -96,6 +96,8 @@ test("the Caches workflow keeps main's newest GitHub-hosted Windows verify cache
   const droppedKeys = [
     `gpui-win-app-v3-x64-rust-1.100.0-main-${lock}-20261207`,
     `gpui-win-app-v3-arm64-rust-1.100.0-main-${lock}-20261207`,
+    `gpui-win-app-v4-x64-ci-package-rust-1.100.0-main-${lock}-b08695860db1`,
+    `gpui-win-app-v4-arm64-release-rust-1.100.0-main-${lock}-b08695860db1`,
     `gpui-windows-v3-rust-1.100.0-main-${lock}-20261207`,
     `gpui-lint-windows-v1-rust-1.100.0-main-${lock}-20261207`,
   ];
@@ -221,7 +223,7 @@ test("the Caches workflow prunes far enough under GitHub's free 10 GB that the l
     ["robolectric-android-all-2ee15665e07d", MAIN, 867718144, "2026-12-10T22:20:58Z", "2026-12-11T07:55:41Z"],
     ["gpui-win-verify-v1-arm64-6b1ba116bd2f", MAIN, 12079998, "2026-12-07T10:12:06Z", "2026-12-11T07:55:34Z"],
     ["gradle-phone-ab70c4b32c24-main-af9365f69036", MAIN, 2794970083, "2026-12-10T22:20:53Z", "2026-12-11T07:55:14Z"],
-    ["gpui-macos-v2-27A9275-rust-1.100.0-main-8f2d61033fed-20261210", MAIN, 2250506017, "2026-12-10T22:20:53Z", "2026-12-11T07:55:10Z"],
+    ["gpui-macos-v3-27A9275-rust-1.100.0-main-8f2d61033fed-20261210", MAIN, 2250506017, "2026-12-10T22:20:53Z", "2026-12-11T07:55:10Z"],
     ["xcode-cas-ios-27A9275-2026-12-11", MAIN, 1400000000, "2026-12-10T22:20:53Z", "2026-12-11T07:55:08Z"],
     ["node-cache-Linux-x64-pnpm-210233af1215", MAIN, 205176194, "2026-12-10T22:12:10Z", "2026-12-11T07:55:06Z"],
     ["gpui-win-app-v3-arm64-rust-1.100.0-main-8f2d61033fed-20261210", MAIN, 1061860238, "2026-12-10T00:34:22Z", "2026-12-11T07:54:59Z"],
@@ -271,6 +273,21 @@ test("the Caches workflow prunes at least every half hour, since a cache over th
   assert.ok(minutes.every((value) => Number.isInteger(value) && value >= 0 && value < 60), `${minute} lists minutes`);
   const gaps = minutes.map((value, index) => (index ? value - minutes[index - 1] : value + 60 - minutes.at(-1)));
   assert.ok(Math.max(...gaps) <= 30, `the longest gap between prunes is ${Math.max(...gaps)} minutes`);
+});
+
+test("each Linux install suite keeps only its own latest main package cache", () => {
+  const { newestOnly, mainOnly } = cachesOptions();
+  const suites = ["deb", "rpm-fedora", "rpm-alma", "rpm-opensuse", "flatpak-ubuntu", "flatpak-fedora"];
+  const caches = suites.flatMap((suite, i) => {
+    const key = `linux-distro-v1-${suite}-2026-`;
+    return [
+      cache(3 * i, key + "50", MAIN, "2026-12-10"),
+      cache(3 * i + 1, key + "51", MAIN, "2026-12-17"),
+      cache(3 * i + 2, key + "51", "refs/pull/7/merge", "2026-12-18"),
+    ];
+  });
+  const doomed = plan({ caches, openPulls: [7], newestOnly, mainOnly });
+  assert.deepEqual(doomed.map((item) => item.id).sort((a, b) => a - b), suites.flatMap((_, i) => [3 * i, 3 * i + 2]));
 });
 
 test("the Caches workflow drops Blacksmith-only mobile-core prefixes and keeps only the newest release and GitHub-hosted caches", () => {

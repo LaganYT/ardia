@@ -10,7 +10,7 @@ This guide is an optional local verification reference, not a prerequisite for p
 | Layout, hover, popover, sidebar, visual polish | Before/after video across layouts (`scripts/agent/config-matrix`), with zoomed stills beside it for pixel detail. |
 | Animation, flicker, swipe, transition | Max-FPS recording analyzed with `scripts/agent/scan-recording.sh` plus zoomed crops of the spike frames ([Frame Analysis](#frame-analysis)). |
 | Liquid Glass | WindowServer / ScreenCaptureKit capture of key windows over an identical backdrop ([Filming](#filming-liquid-glass-and-locked-screen-captures)). |
-| Soft glow, shadow, dark gradient | Lossless float readback (Metal texture / `CARenderer` into `rgba16Float`, or `cargo test -p ardia-app --lib power_up::glow_pixels`); never judge banding from 8-bit `screencapture` or compressed video. |
+| Soft glow, shadow, dark gradient | Lossless float readback (Metal texture / `CARenderer` into `rgba16Float`, or `cargo test -p ardia-app --lib power_up::platform::glow_pixels`); never judge banding from 8-bit `screencapture` or compressed video. |
 | Locked screen | `ARDIA_SHOTS=<dir> cargo test -p ardia-ui --test shots` + control socket state, listing what still needs a visual check; the before/after video is still owed before landing. |
 
 Every row above that the user can notice also ships a before/after video of the real interaction: static screenshots and test-output proof cards alone are standalone proof only for purely internal, non-user-visible changes (CI workflows, test-only flakes, build tooling, docs, dead-code refactors). Attach the video with `gh pr create --attach` or `gh pr edit --attach` ([PR media](git-and-prs.md#issues-vouching-pr-media-and-landing)), never through `media/*` branches or `visual-proof-waived`.
@@ -114,6 +114,12 @@ Never judge motion from a low-FPS or downscaled full-screen recording.
 4. **Pixel-level bugs** (corner radii, 1 px seams, glass lag): zoom 2–4× with `scale=iw*2:-1:flags=neighbor` and measure positions across consecutive frames, so the after capture shows 0 px lag.
 
 Run the same pass on the before and the after capture, read both the sheet and the montage before calling a visual bug fixed, and delete large frame folders when done.
+
+## Comparing renderer memory
+
+`scripts/benchmarks/desktop/xbench.mjs` opens its session pages on one loopback origin. Report renderer counts alongside physical footprint. Repeat renderer policy experiments with distinct sites pointing to the same fixture and check new-tab paint latency there. A soft process limit can prevent Chromium from warming a spare even when site isolation requires another process.
+
+Use a separate browser name per switch set or a fresh `--out` directory. Resuming a run reuses completed samples for the same round, row and browser. GPUI takes Chromium switches through argv, so check the launched helper arguments when using `--env 'ardia-candidate=ARDIA_INSTANCE=chromiumSwitches=…'`.
 
 ## Scale, Configuration Matrix, and Design Variants
 

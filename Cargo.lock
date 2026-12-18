@@ -291,6 +291,7 @@ dependencies = [
  "image",
  "jiff",
  "libc",
+ "libloading",
  "log",
  "notify",
  "objc2 0.6.5",
@@ -634,6 +635,7 @@ name = "ardia-shell"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "ardia-theme",
  "futures",
  "gpui",
  "libc",
@@ -672,6 +674,7 @@ dependencies = [
  "ardia-sync-merge",
  "ardia-theme",
  "ardia-update-core",
+ "foldhash",
  "hashbrown 0.17.2",
  "idna",
  "indexmap",
@@ -818,6 +821,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "sys-locale",
+ "tempfile",
  "unicode-normalization",
  "unicode-segmentation",
  "usvg",

@@ -37,6 +37,7 @@ pub struct TabSwitchTicket {
     pub tab: TabId,
     pub generation: u64,
     pub released: bool,
+    pub activation_retried: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,6 +104,7 @@ pub(crate) struct EngineTabState {
     pub devtools_tool: Option<ardia_ui::DevToolsTool>,
     pub new_tab: bool,
     pub theme_stale: bool,
+    pub focused_link_frame: Option<String>,
     pub home: super::TabHomeState,
 }
 
@@ -315,6 +317,7 @@ pub struct Bridge {
     pub engine_made_unshown: HashSet<WindowId>,
     pub engine_made: HashSet<WindowId>,
     pub engine_popups: HashSet<WindowId>,
+    pub(crate) page_first: crate::page_first::PageFirstWindows,
     pub side_panels: HashMap<WindowId, crate::extensions::SidePanelEntry>,
     pub pin_dialogs: HashSet<WindowId>,
     pub media: crate::media::MediaState,

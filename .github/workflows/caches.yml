@@ -80,6 +80,7 @@ jobs:
           --drop-prefix gpui-lint-windows-v1-
           --drop-prefix gpui-win-app-v3-x64-
           --drop-prefix gpui-win-app-v3-arm64-
+          --drop-prefix gpui-win-app-v4-
           --newest-only gpui-win-verify-v1-x64-
           --newest-only gpui-win-verify-v1-arm64-
           --drop-prefix mobile-core-linux-v1-
@@ -94,13 +95,15 @@ jobs:
           --newest-only mobile-core-android-prebuilt-arm64-mobile-ci-v1-
           --newest-only mobile-core-spm-
           --drop-prefix homebrew-ffmpeg-v1-
-          --newest-only homebrew-ffmpeg-v2-macos-arm64-
+          --drop-prefix homebrew-ffmpeg-v2-macos-arm64-
+          --newest-only homebrew-ffmpeg-v3-macos-arm64-
           --main-only boringssl-build-v1-
           --newest-only boringssl-build-v1-
           --drop-prefix gpui-lint-linux-v1-
           --drop-prefix gpui-linux-v3-
-          --main-only gpui-macos-v2-
-          --newest-only gpui-macos-v2-
+          --drop-prefix gpui-macos-v2-
+          --main-only gpui-macos-v3-
+          --newest-only gpui-macos-v3-
           --main-only gpui-macos-clippy-v2-
           --newest-only gpui-macos-clippy-v2-
           --main-only gpui-bundle-macos-v2-
@@ -128,6 +131,13 @@ jobs:
           --newest-only apt-v1-ubuntu-24.04-x86_64-linux-install-deb-
           --newest-only apt-v1-ubuntu-24.04-x86_64-linux-install-rpm-
           --newest-only apt-v1-ubuntu-24.04-x86_64-linux-install-flatpak-
+          --main-only linux-distro-v1-
+          --newest-only linux-distro-v1-deb-
+          --newest-only linux-distro-v1-rpm-fedora-
+          --newest-only linux-distro-v1-rpm-alma-
+          --newest-only linux-distro-v1-rpm-opensuse-
+          --newest-only linux-distro-v1-flatpak-ubuntu-
+          --newest-only linux-distro-v1-flatpak-fedora-
           --newest-only swiftpm-xcode-
           --newest-only swiftpm-macos26-ardiakit-
           --newest-only swiftpm-macos26-phone-

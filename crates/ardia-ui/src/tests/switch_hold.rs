@@ -259,10 +259,12 @@ fn a_stalled_switch_finishes_the_sidebar_glide_without_a_page_hold(cx: &mut Test
 }
 
 #[gpui::test]
-fn the_selected_tab_highlight_moves_at_once_by_default(cx: &mut TestAppContext) {
+fn the_selected_tab_highlight_slides_by_default_and_moves_at_once_when_turned_off(
+    cx: &mut TestAppContext,
+) {
     use crate::sidebar::active_indicator::current_vertical_glide;
 
-    assert!(!ardia_state::settings::Settings::default().sliding_tab_highlight);
+    assert!(ardia_state::settings::Settings::default().sliding_tab_highlight);
     let (browser, _, second) = two_pages(cx);
     browser.patch(
         cx,
@@ -298,7 +300,7 @@ fn a_stalled_switch_finishes_a_glide_that_starts_as_the_page_hold_ends(cx: &mut 
     browser.redraw(cx);
     browser.host.set_page_frame(second.clone(), cold(24));
     browser.activate_tab(cx, &second);
-    let late_start = Duration::from_millis(300);
+    let late_start = SWITCH_HOLD_MAX - Duration::from_millis(GLIDE_MS + 35);
     elapse_without_frame(cx, late_start);
     browser.host.set_page_frame(second, drawn(25));
     browser.redraw(cx);

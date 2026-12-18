@@ -25,7 +25,10 @@ use crate::tab_offers::is_chromium_new_tab_page;
 use ardia_ui::UiHost;
 use ardia_ui::host_data::HostTopics;
 
+mod downloads;
 mod new_tab_home;
+
+use downloads::download_failure_reason;
 
 pub const SHUTDOWN_FLUSH: Duration = Duration::from_secs(2);
 const VISIT_TITLE_COALESCE: Duration = Duration::from_secs(5);
@@ -82,7 +85,7 @@ impl EngineFeed {
             }
             EngineEvent::WillShutDown => {
                 shutting_down.store(true, Ordering::Release);
-                if !store.flush(SHUTDOWN_FLUSH) {
+                if !store.flush_before_quit(SHUTDOWN_FLUSH) {
                     log::warn!("the session didn't finish saving before the engine shut down");
                 }
             }
@@ -233,12 +236,14 @@ pub(crate) fn security_state(level: SecurityLevel) -> SecurityState {
 }
 
 pub fn state_download(profile: Option<String>, item: &DownloadItem) -> Download {
+    let state = DownloadState::from_key(&item.state).unwrap_or_default();
     Download {
         id: DownloadId::new(item.id.as_str()),
         url: item.url.clone(),
         filename: item.filename.clone(),
         path: item.path.clone(),
-        state: DownloadState::from_key(&item.state).unwrap_or_default(),
+        state,
+        failure_reason: download_failure_reason(state, item.error.as_deref()),
         paused: item.paused,
         dangerous: item.dangerous.then_some(true),
         received: if item.received.is_finite() {
@@ -1025,6 +1030,7 @@ impl AppCoordinator {
                 opener,
                 disposition,
             } => {
+                self.note_page_of_waiting_window(window, tab);
                 self.finish_adopting_offer(tab, true);
                 self.on_tab_inserted(window, tab, opener, &disposition)
             }
@@ -1450,7 +1456,24 @@ impl AppCoordinator {
                     self.note_app_link_message(tab, &message);
                 } else if matches!(message.kind.as_str(), "notification" | "notificationClose") {
                     self.chromium_page_notification(tab, &message);
+                } else if message.kind == "linkFocus" {
+                    if let Some(tab) = self.state_tab(tab) {
+                        let mut bridge = self.bridge.lock();
+                        let frame = &mut bridge.runtime_mut(&tab).engine.focused_link_frame;
+                        if message.json == "true" {
+                            *frame = Some(message.frame_id);
+                        } else if frame.as_ref() == Some(&message.frame_id) {
+                            *frame = None;
+                        }
+                    }
                 } else if message.kind == "hello" && message.main_frame {
+                    if let Some(tab) = self.state_tab(tab) {
+                        self.bridge
+                            .lock()
+                            .runtime_mut(&tab)
+                            .engine
+                            .focused_link_frame = None;
+                    }
                     self.tell_page_scroll_direction(tab);
                 } else if message.kind == crate::page_scroll_direction::ASK && message.main_frame {
                     self.answer_page_scroll_direction(tab);
@@ -1489,6 +1512,7 @@ impl AppCoordinator {
                 ardia_engine::ServiceTopic::ExtensionsAction => {
                     if self.extension_action_needs_list(&service) {
                         self.extensions_changed(service.profile.as_deref());
+                        self.mark_dirty();
                     } else {
                         self.extension_actions_changed();
                     }
@@ -1586,6 +1610,7 @@ impl AppCoordinator {
                 self.close_little_page_that_became_download(tab);
             }
             EngineEvent::DocumentCommitted { tab: page } => {
+                self.page_committed_in_waiting_window(page);
                 self.note_document_committed_for_file_arms();
                 let tab = self.state_tab(page);
                 self.drop_app_link_asks_of_left_document(tab.as_ref(), Some(page));
@@ -1880,6 +1905,7 @@ impl AppCoordinator {
                 bridge.engine_popups.insert(state_window.clone());
             }
         }
+        self.wait_for_first_page(&state_window, kind, window);
         self.open_gpui_window(&state_window, kind, window);
         if let Some(native) = self.hosted_native_window(window) {
             crate::window_frames::watch(
@@ -1956,6 +1982,9 @@ impl AppCoordinator {
         let (chosen, left_closed, trigger) = {
             let mut bridge = self.bridge.lock();
             let previous = bridge.engine_active.insert(window.clone(), tab);
+            if previous != Some(tab) {
+                self.require_reconcile();
+            }
             let inserted = bridge.strip_follow.take_inserted(tab, now);
             if bridge.strip_follow.is_echo(&window, tab, now) || previous == Some(tab) {
                 return;
@@ -2740,9 +2769,14 @@ impl AppCoordinator {
         if let Some(window) = sheltered {
             let placeholder = self.bridge.lock().placeholders.remove(&window);
             if let Some(placeholder) = placeholder {
-                self.dispatch_quietly(Action::CloseTabs {
-                    tabs: vec![placeholder],
-                    last_closes_window: true,
+                let alone = self.store.snapshot().closing_closes_window(&placeholder);
+                self.dispatch_quietly(if alone {
+                    Action::CloseWindow { window }
+                } else {
+                    Action::CloseTabs {
+                        tabs: vec![placeholder],
+                        last_closes_window: false,
+                    }
                 });
             }
             return;

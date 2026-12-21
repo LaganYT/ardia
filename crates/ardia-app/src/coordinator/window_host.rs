@@ -4,7 +4,7 @@ use ardia_engine::{
 };
 use ardia_state::actions::Action;
 use ardia_state::{ProfileId, TabId, WindowId};
-use ardia_ui::{HostTabView, UtilityWindowKind};
+use ardia_ui::HostTabView;
 
 use super::{AppCoordinator, HostedWindow, Owner, Presentation, platform};
 use crate::maps::ProfileOwner;
@@ -23,11 +23,8 @@ impl AppCoordinator {
             if let (Some(_), Some(hub)) = (window, crate::live::hub()) {
                 hub.note_focus();
             }
+            self.sync_extension_windows_now();
         }
-    }
-
-    pub fn follow_key_utility(&self, kind: Option<UtilityWindowKind>) {
-        *self.key_utility.lock() = kind;
     }
 
     pub(crate) fn platform_focus_window(&self) -> Option<WindowId> {
@@ -173,11 +170,11 @@ impl AppCoordinator {
     }
 
     pub fn held_prompts(&self) -> Vec<ardia_engine::EngineEvent> {
-        self.bridge.lock().prompts.held()
+        self.bridge.lock().prompts.held().cloned().collect()
     }
 
     pub fn blocked_popups(&self, tab: &TabId) -> Vec<ardia_engine::BlockedPopup> {
-        self.bridge.lock().prompts.blocked_popups(tab).to_vec()
+        self.bridge.lock().prompts.blocked_popups(tab)
     }
 
     pub fn open_blocked_popup(&self, tab: &TabId, popup_id: &str, always: bool) -> bool {
@@ -251,14 +248,7 @@ impl AppCoordinator {
     }
 
     pub fn should_focus_browser_window(&self, window: &WindowId) -> bool {
-        if self.config.background {
-            return false;
-        }
-        let state = self.store.snapshot();
-        match state.focus_order.first() {
-            Some(focused) => focused == window,
-            None => crate::reconcile::primary_browser_window(&state).as_ref() == Some(window),
-        }
+        self.window_presentation(window) == Presentation::Activate
     }
 
     pub fn present_window(&self, window: &WindowId) -> Presentation {

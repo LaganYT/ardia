@@ -229,6 +229,8 @@ pub enum WindowCommand {
         done: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         active: Option<EngineTabId>,
+        #[serde(default)]
+        pinned: usize,
     },
     ExtensionWindowClosing,
     ExtensionRequestFailed {
@@ -528,10 +530,11 @@ mod tests {
             state: ExtensionWindowState::Fullscreen,
             done: Vec::new(),
             active: None,
+            pinned: 0,
         };
         assert_eq!(
             serde_json::to_value(&extension_window).unwrap(),
-            json!({"op": "extensionWindow", "tabs": [4, 2], "focused": true, "state": "fullscreen"})
+            json!({"op": "extensionWindow", "tabs": [4, 2], "focused": true, "state": "fullscreen", "pinned": 0})
         );
         let with_active = WindowCommand::ExtensionWindow {
             tabs: vec![tab(4), tab(2)],
@@ -539,10 +542,11 @@ mod tests {
             state: ExtensionWindowState::Normal,
             done: Vec::new(),
             active: Some(tab(2)),
+            pinned: 1,
         };
         assert_eq!(
             serde_json::to_value(&with_active).unwrap(),
-            json!({"op": "extensionWindow", "tabs": [4, 2], "focused": false, "state": "normal", "active": 2})
+            json!({"op": "extensionWindow", "tabs": [4, 2], "focused": false, "state": "normal", "active": 2, "pinned": 1})
         );
         let failed = WindowCommand::ExtensionRequestFailed {
             request: "r7".into(),

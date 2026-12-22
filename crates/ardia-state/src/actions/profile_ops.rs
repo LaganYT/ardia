@@ -1,5 +1,7 @@
 use super::*;
 
+mod data_to_delete;
+
 impl Tx<'_> {
     pub(super) fn create_profile(
         &mut self,
@@ -194,6 +196,7 @@ impl Tx<'_> {
                 .collect();
             self.set_groups(kept);
         }
+        self.note_data_to_delete(id);
         let boosts_key = self.s.boosts_key(id);
         let boosts_left = !order.iter().any(|p| self.s.boosts_key(p) == boosts_key);
         Arc::make_mut(&mut self.s.profiles).shift_remove(id);

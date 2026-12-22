@@ -538,6 +538,8 @@ test("release preflight evaluates only the latest check run per name and ignores
       "100\tcompleted\tfailure\tGPUI crates",
       "150\tcompleted\tcancelled\tCommand",
       "250\tcompleted\tsuccess\tCommand",
+      "260\tqueued\tnull\tDelete the scratch branch",
+      "261\tqueued\tnull\tlabels",
       "300\tcompleted\tcancelled\tevaluate",
       "301\tin_progress\tnull\tLand gate",
       "302\tcompleted\tfailure\tsweep\thttps://github.com/ardia-browser/ardia/actions/runs/9302/job/1",
@@ -754,4 +756,23 @@ ${polls}
   assert.notEqual(failedBeforeWait.status, 0);
   assert.match(failedBeforeWait.output, /has failed checks: completed failure GPUI crates/);
   assert.equal(existsSync(join(failedBeforeWait.dir, sleepLog)), false);
+});
+
+test("preflight skips MP4 existence only when checkVideo is false, and release.sh sets --skip-video-check only for --phase build", async () => {
+  const dir = fixture({
+    notes: "---\ndate: 2026-11-22\nheadline: A video release.\nvideo: absent-in-build-checkout\n---\n\n- A fix.\n",
+  });
+  const checked = await run({ version: "1.2.3", root: dir });
+  assert.equal(checked.ok, false);
+  assert.ok(checked.fails.some((msg) => /no apps\/site\/public\/release-videos\/absent-in-build-checkout\.mp4/.test(msg)));
+
+  const skipped = await run({ version: "1.2.3", root: dir, checkVideo: false });
+  assert.equal(skipped.ok, true, skipped.fails.join("\n"));
+
+  const cliHelp = spawnSync("node", [tool, "--help"], { encoding: "utf8" });
+  assert.equal(cliHelp.status, 0);
+  assert.match(cliHelp.stdout, /--skip-video-check/);
+
+  const releaseScript = readFileSync(join(root, "scripts/release.sh"), "utf8");
+  assert.match(releaseScript, /\[ "\$phase" = build \] && preflight_args\+\=\(--skip-video-check\)/);
 });

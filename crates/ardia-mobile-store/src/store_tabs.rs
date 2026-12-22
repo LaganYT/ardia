@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use ardia_omnibox::safety::{LONGEST_TITLE, clamp_text, is_clean_id, is_clean_url};
+use ardia_omnibox::safety::{clean_title, is_clean_id, is_clean_url};
 
 use crate::{
     Delta, IncomingTab, LONGEST_TAB_STATE, OpenRequest, SharedTab, Store, StoreError, StoreEvent,
@@ -28,7 +28,7 @@ fn clean_request(request: OpenRequest) -> StoreResult<OpenRequest> {
         }
     }
     Ok(OpenRequest {
-        title: request.title.map(|title| clamp_text(&title, LONGEST_TITLE)),
+        title: request.title.map(|title| clean_title(&title)),
         ..request
     })
 }
@@ -61,7 +61,7 @@ fn clean_patch(patch: TabPatch) -> StoreResult<TabPatch> {
         None => None,
     };
     Ok(TabPatch {
-        title: patch.title.map(|title| clamp_text(&title, LONGEST_TITLE)),
+        title: patch.title.map(|title| clean_title(&title)),
         favicon_url,
         theme_color,
         snapshot_file,
@@ -255,8 +255,8 @@ impl Store {
                     data.move_tabs_to_space(&ids, space_id.as_ref(), &mut delta);
                 }
                 TabAction::Move { id, before } => data.move_tab(&id, before.as_deref(), &mut delta),
-                TabAction::RunAutoArchive { interval } => {
-                    data.run_auto_archive(interval, now, &mut delta);
+                TabAction::RunAutoArchive { interval, in_use } => {
+                    data.run_auto_archive(interval, in_use, now, &mut delta);
                 }
             }
             let spaces = (data.spaces.current != space_before).then(|| data.spaces.clone());
@@ -272,7 +272,7 @@ impl Store {
         check_id(&commit.tab_id)?;
         check_url(&commit.url)?;
         let commit = navigation::NavigationCommit {
-            title: clamp_text(commit.title.trim(), LONGEST_TITLE),
+            title: clean_title(&commit.title),
             favicon_url: commit
                 .favicon_url
                 .filter(|url| tabs::is_syncable_url(url) && is_clean_url(url)),
@@ -417,6 +417,7 @@ impl Store {
         TabsDeck {
             revision: self.revision.load(Ordering::Acquire),
             order: data.deck_order(),
+            stack: data.stack_order().into_iter().map(|t| t.id).collect(),
             selected_id: data.selected_id.clone(),
             can_reopen: !data.undo.is_empty(),
             spaces: data.spaces.clone(),
@@ -434,6 +435,11 @@ impl Store {
         self.tabs.read().deck_order()
     }
 
+    #[must_use]
+    pub fn stack_order(&self) -> Vec<Tab> {
+        self.tabs.read().stack_order()
+    }
+
     pub fn receive_tabs(&self, incoming: &[IncomingTab], now: i64) -> StoreResult<TabsOutcome> {
         let incoming: Vec<IncomingTab> = incoming
             .iter()
@@ -443,7 +449,7 @@ impl Store {
                     && t.space_id.as_deref().is_none_or(is_clean_id)
             })
             .map(|t| IncomingTab {
-                title: clamp_text(&t.title, LONGEST_TITLE),
+                title: clean_title(&t.title),
                 from_device: t.from_device.clone().filter(|d| is_clean_id(d)),
                 ..t.clone()
             })
@@ -471,7 +477,7 @@ impl Store {
             check_id(space)?;
         }
         let shared = SharedTab {
-            title: clamp_text(&shared.title, LONGEST_TITLE),
+            title: clean_title(&shared.title),
             ..shared.clone()
         };
         self.db.writer().flush()?;
@@ -530,19 +536,19 @@ impl Store {
         Ok(self.emit_if_changed(outcome, changed))
     }
 
-    pub fn close_duplicate_tabs(&self, now: i64) -> StoreResult<TabsOutcome> {
+    pub fn close_duplicate_tabs(&self, in_use: &[String], now: i64) -> StoreResult<TabsOutcome> {
         let (outcome, changed) = {
             let mut data = self.tabs.write();
             let mut delta = Delta::default();
-            data.close_duplicates(now, &mut delta);
+            data.close_duplicates(in_use, now, &mut delta);
             self.commit_delta(&data, delta, None, Vec::new(), false, None)?
         };
         Ok(self.emit_if_changed(outcome, changed))
     }
 
     #[must_use]
-    pub fn duplicate_tab_ids(&self) -> Vec<String> {
-        self.tabs.read().duplicate_ids()
+    pub fn duplicate_tab_ids(&self, in_use: &[String]) -> Vec<String> {
+        self.tabs.read().duplicate_ids(in_use)
     }
 
     #[must_use]

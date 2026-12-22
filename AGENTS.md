@@ -4,13 +4,37 @@ Ardia is a macOS, windows, linux, ios, android browser (GPUI/Rust desktop app in
 
 This file holds universal rules and pointers. Read the domain guide in `.agents/guides/` or the nearest nested `AGENTS.md` before working in that area.
 
+## The Owner's Golden Rules
+
+The owner's own words:
+
+1. never trade reliability for memory
+2. never lose a feature in a rewrite
+3. never change what a key does without asking me
+4. never hide a main button without asking me
+5. never change how the sidebar looks without asking me
+
+These rules are for changes after 0.2.53-nightly.5. What that nightly already does stays as it is.
+
+- "me" is the owner of Ardia personally, not whoever is driving the session.
+- Only the owner can change or remove a rule.
+- Under rules 3, 4 and 5, an agent asks the owner in chat and waits for their answer.
+
+**Open questions.** The owner hasn't answered these yet. An agent who meets one asks the owner:
+
+- Rule 1: does it cover sleeping tabs, or only freezes and crashes?
+- Rule 2: do motion and speed count as features? Can something be left out if the owner agrees first?
+- Rule 3: does it cover a key whose result changes because something else did, such as the order of the command bar? Clicks and gestures too?
+- Rule 4: which buttons are main buttons?
+- Rule 5: does "looks" include motion?
+
 ## Knowledge & Anti-Scatter Rule
 
 - **Everything that helps any contributor or agent belongs in this repo**, never in private scratch files or local agent memory:
   - Ardia-specific maintainer workflows -> `.agents/skills/<name>/SKILL.md` (`.claude/skills` symlinks here so every agent harness shares one copy). It holds only Ardia-specific skills (`release`, `stats`, `optimize-ci`, `ardia-design-system`) so a repo skill never overrides a contributor's personal one; personal workflow skills and generic design, motion, or language skills belong in each contributor's own user skills directory.
   - Engineering rules & gotchas -> `.agents/guides/` (or the nearest subsystem `AGENTS.md` / `README.md`).
   - Local machine memory holds *only* personal hostnames, credentials, and individual preferences.
-- **Local multi-agent guards are opt-in.** `scripts/agent/guard-git`, `scripts/agent/guard-kill`, and the pre-push hook do nothing until a clone opts in with `scripts/agent/guard-launch --enable` (or `git config --global ardia.agentGuards true` for every clone); `--disable` opts out. They are off by default for contributors.
+- **Local multi-agent guards are opt-in** (`scripts/agent/guard-launch --enable`, off for contributors): no push to `main` from another branch, no `git stash`, `checkout` or `reset --hard` in the main checkout, no killing processes by name (`.agents/guides/git-and-prs.md#opt-in-local-guards`).
 - **The system heals itself.** When something goes wrong (a shipped bug, a flaky test, a build collision, a misleading doc, or a review catch), fix the root cause in the code, script, guard, or guide in the same PR so the next person cannot hit it. Never paper over failures or skip/retry flakes — drive time from an injected clock and prove fixes under parallel load.
 - **Fix discrepancies without being asked.** When you notice an outdated workflow, script, or doc, or a wasteful discrepancy, fix it on your own judgment in the current PR or a new PR to `main`. Stop for the user only on genuine product, safety, or anti-abuse decisions, and re-raise any unanswered decision on every later turn or tick until it is settled.
 
@@ -47,8 +71,8 @@ Every change must look right, run faster, fail gracefully, and pipe cleanly.
   - Shared packages (`packages/`): `node apps/browser/src/conventions.test.mjs`, package tests, and `tsrs` typecheck.
   - Phone (`apps/iphone`, `apps/android`, `packages/phone`): build full iOS/Android app targets for native Swift/Kotlin changes; keep iPhone and Android at feature parity (`apps/iphone/AGENTS.md`, `apps/android/README.md`).
   - Security & telemetry: add boundary rows in `apps/browser/src/boundaries.json` for untrusted inputs, and add consent-gated counts/timings/error events (`crates/ardia-telemetry`) with zero URLs, titles, or free text.
-- **Issues first, clean git hygiene, manual merge on green gate.** Every PR closes an issue (`Closes #N`). Use a git worktree (`scripts/agent/worktree-setup <dir>`) for isolated PRs, keep per-agent `CARGO_TARGET_DIR` inside `target/<name>`, stage only your own hunks, never pipe `git push` through `tail`/`head`, avoid polling GitHub (use `scripts/agent/land --watch <pr>`), label `land` only when completely ready, and merge by hand (`gh pr merge <pr> --squash`) once the Land gate is green.
-- **Human UI sign-off.** PRs that add or move visible desktop UI chrome or Settings controls require `ui-approved` regardless of `bug` labels or external PR scope. Run `node .github/land/ui-surface.cjs --diff origin/main...HEAD` before taking over or landing UI PRs. After reviewing before/after visual proof, any human contributor or maintainer driving the session can approve the change. They can add `ui-approved` or explicitly ask their agent in chat to add it. Agents must never add it on their own. If neither has label access, ask a maintainer who does.
+- **Issues first, clean git hygiene, manual merge on green gate.** Every PR closes an issue (`Closes #N`). Use a git worktree (`scripts/agent/worktree-setup <dir>`) for isolated PRs, keep per-agent `CARGO_TARGET_DIR` inside `target/<name>`, stage only your own hunks, never pipe `git push` through `tail`/`head`, avoid polling GitHub (use `scripts/agent/land --watch <pr>`), label `land` only when completely ready, and merge by hand (`gh pr merge <pr> --squash --match-head-commit <head>`) once the Land gate is green.
+- **Human UI sign-off.** PRs that add or move visible desktop UI chrome or Settings controls require `ui-approved` regardless of `bug` labels or external PR scope. Run `node .github/land/ui-surface.cjs --diff origin/main...HEAD` before taking over or landing UI PRs. After reviewing before/after visual proof, any human contributor or maintainer driving the session can approve the change. They can add `ui-approved` or explicitly ask their agent in chat to add it. Agents must never add it on their own. If neither has label access, ask a maintainer who does. **Exception:** a change under rule 3, 4 or 5 of [The Owner's Golden Rules](#the-owners-golden-rules) needs the owner's own approval. Another contributor's approval, or an agent reporting that the owner agreed, is not enough.
 
 ## Guides & Skills Map
 

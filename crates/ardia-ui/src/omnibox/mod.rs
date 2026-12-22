@@ -217,6 +217,7 @@ struct IndexedState {
 struct IndexCache {
     key: IndexKey,
     data: Arc<OnceLock<IndexedState>>,
+    build: index::Build,
 }
 
 struct HostsCache {
@@ -256,6 +257,7 @@ pub struct CommandPanel {
     remote_sites: Vec<(String, String)>,
     remote_for: String,
     remote_round: u64,
+    remote_task: Option<gpui::Task<()>>,
     typed: String,
     edited: bool,
     completion: String,
@@ -517,6 +519,7 @@ impl CommandPanel {
             remote_sites: Vec::new(),
             remote_for: String::new(),
             remote_round: 0,
+            remote_task: None,
             typed: String::new(),
             edited: false,
             completion: String::new(),
@@ -648,7 +651,7 @@ impl CommandPanel {
         self.provider_enter = None;
         self.remote_sites.clear();
         self.remote_for.clear();
-        self.remote_round = self.remote_round.wrapping_add(1);
+        self.cancel_remote();
         self.shown_rows_key = None;
         self.waiting_rows = None;
         self.hosts = None;
@@ -1691,20 +1694,9 @@ impl CommandPanel {
         Some((profile, request, self.remote_key()))
     }
 
-    pub fn begin_remote(&mut self, state: &BrowserState, window: &WindowId) -> Option<RemoteAsk> {
-        self.remote_round = self.remote_round.wrapping_add(1);
-        let (profile, request, key) = self.remote_request(state, window)?;
-        Some(RemoteAsk {
-            profile,
-            request,
-            key,
-            round: self.remote_round,
-        })
-    }
-
     pub fn take_remote(
         &mut self,
-        ask: &RemoteAsk,
+        ask: &provider_queries::RemoteAsk,
         body: Option<&str>,
         state: &BrowserState,
         window: &WindowId,
@@ -1773,13 +1765,6 @@ impl CommandPanel {
         self.shown_offer()
             .map(|scope| format!("Search {}  ⇥", scope.name))
     }
-}
-
-pub struct RemoteAsk {
-    pub profile: ardia_state::ProfileId,
-    pub request: SuggestRequest,
-    pub key: String,
-    pub round: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2528,6 +2513,48 @@ mod tests {
         assert!(cx.update(|cx| opening.prepare_suggestions(&state, &window, cx).is_none()));
         cx.run_until_parked();
         assert!(cx.update(|cx| opening.prepare_suggestions(&state, &window, cx).is_some()));
+    }
+
+    #[gpui::test]
+    fn typing_starts_its_own_build_beside_one_that_only_warms(cx: &mut gpui::TestAppContext) {
+        use ardia_state::actions::Action;
+        use ardia_state::history::HistoryEntry;
+        let (mut state, ids, window, _) = start_world();
+        let profile = CommandPanel::profile_of(&state, &window);
+        state
+            .apply(
+                Action::ReplaceHistory {
+                    profile,
+                    entries: (0..1800)
+                        .map(|i| HistoryEntry {
+                            url: format!("https://site.test/{i}"),
+                            title: String::new(),
+                            favicon: None,
+                            visits: 1,
+                            last_visit: 1,
+                            visit_times: vec![],
+                        })
+                        .collect(),
+                },
+                10,
+                &ids,
+            )
+            .unwrap();
+        let mut panel = cx.update(CommandPanel::new);
+        let builds = |panel: &CommandPanel| {
+            let cache = panel.index.as_ref().unwrap();
+            Arc::strong_count(&cache.data) - 1
+        };
+        cx.update(|cx| panel.warm_index(&state, &window, cx));
+        assert_eq!(builds(&panel), 1);
+        for _ in 0..2 {
+            assert!(cx.update(|cx| panel.prepare_suggestions(&state, &window, cx).is_none()));
+            assert_eq!(builds(&panel), 2);
+        }
+        cx.run_until_parked();
+        assert_eq!(builds(&panel), 0);
+        let ready = cx.update(|cx| panel.prepare_suggestions(&state, &window, cx));
+        assert_eq!(ready.unwrap().index.len(), 1800);
     }
 
     #[gpui::test]

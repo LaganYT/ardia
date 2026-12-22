@@ -11,6 +11,7 @@
 #import "pip/ACPiPHost.h"
 #import "capture/ACCapture.h"
 #import "sheets/instant_sheets.h"
+#import "sheets/kept_panels.h"
 #import "tab_adopt.h"
 
 @interface ACPageCover : NSView
@@ -3248,12 +3249,6 @@ extern "C" ArdiaBridgeStatus ardia_bridge_profile_async(uint64_t profileId, cons
                             if (offTheRecord) [done finish:@{@"profile" : @(HeldProfileIdent(offTheRecord))}];
                             else [done fail:error ?: @"the private profile didn't open"];
                           }];
-    } else if ([op isEqualToString:@"delete"]) {
-      [engine deleteProfile:profile
-                 completion:^(BOOL deleted) {
-                   if (deleted) [Profiles() drop:profileId];
-                   [done finish:@{@"deleted" : @(deleted)}];
-                 }];
     } else if ([op isEqualToString:@"clearBrowsingData"]) {
       id since = args[@"sinceMs"];
       NSDate *date = [since isKindOfClass:NSNumber.class] ? [NSDate dateWithTimeIntervalSince1970:[since doubleValue] / 1000] : nil;
@@ -3588,7 +3583,6 @@ extern "C" void ardia_bridge_free(char *text) {
 namespace armed_panels {
 
 int gOwnPanels = 0;
-const void *const kPicksKey = &kPicksKey;
 
 struct OwnPanel {
   OwnPanel() { gOwnPanels += 1; }
@@ -3609,21 +3603,16 @@ uint64_t ParentIdent(NSWindow *parent) {
   return 0;
 }
 
-void ReturnPicks(NSSavePanel *panel, NSArray<NSURL *> *picks) {
-  objc_setAssociatedObject(panel, kPicksKey, picks, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-  static NSMutableSet<NSValue *> *patched = [NSMutableSet set];
-  for (SEL selector : {@selector(URLs), @selector(URL)}) {
-    Method method = class_getInstanceMethod(object_getClass(panel), selector);
-    if (!method || [patched containsObject:[NSValue valueWithPointer:method]]) continue;
-    [patched addObject:[NSValue valueWithPointer:method]];
-    auto original = (id (*)(id, SEL))method_getImplementation(method);
-    const bool many = selector == @selector(URLs);
-    method_setImplementation(method, imp_implementationWithBlock(^id(id self_) {
-      NSArray<NSURL *> *urls = objc_getAssociatedObject(self_, kPicksKey);
-      if (urls) return many ? urls : urls.firstObject;
-      return original(self_, selector);
-    }));
-  }
+kept_panels::Desk PanelDesk() {
+  return {
+      ^{ return bool([SharedEngine().keepAliveState containsString:@"trying_to_quit=1"]); },
+      ^(NSWindow *window) {
+        for (ArdiaCoreWindow *core in [Windows() liveObjects])
+          if (core.window == window && !core.internal && core.activeProfile)
+            return kept_panels::Session{ProfileIdent(core.activeProfile), bool(core.activeProfile.offTheRecord)};
+        return kept_panels::Session{};
+      },
+  };
 }
 
 bool Answered(NSSavePanel *panel, NSWindow *parent, NSModalResponse *response) {
@@ -3646,7 +3635,7 @@ bool Answered(NSSavePanel *panel, NSWindow *parent, NSModalResponse *response) {
   for (NSString *path in paths) [picks addObject:[NSURL fileURLWithPath:path isDirectory:NO]];
   NSLog(@"[ardia-engine] save panel answered for the ardia command: %@",
         picks.count ? [NSString stringWithFormat:@"chose %lu", (unsigned long)picks.count] : @"cancelled");
-  if (picks.count) ReturnPicks(panel, picks);
+  if (picks.count) kept_panels::ReturnPicks(panel, picks);
   *response = picks.count ? NSModalResponseOK : NSModalResponseCancel;
   return true;
 }
@@ -3657,7 +3646,8 @@ void Hook(Class cls) {
     auto original = (void (*)(id, SEL, NSWindow *, void (^)(NSModalResponse)))method_getImplementation(method);
     IMP replacement = imp_implementationWithBlock(^(NSSavePanel *panel, NSWindow *window, void (^handler)(NSModalResponse)) {
       NSModalResponse response = NSModalResponseCancel;
-      if (!Answered(panel, window, &response)) return original(panel, sheet, window, handler);
+      if (!Answered(panel, window, &response))
+        return kept_panels::Begin(panel, window, handler, PanelDesk(), ^(kept_panels::Finish finish) { original(panel, sheet, window, finish); });
       if (handler) dispatch_async(dispatch_get_main_queue(), ^{ handler(response); });
     });
     if (!class_addMethod(cls, sheet, replacement, method_getTypeEncoding(method))) method_setImplementation(method, replacement);

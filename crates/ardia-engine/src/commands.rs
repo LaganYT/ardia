@@ -487,7 +487,6 @@ pub enum EngineQuery {
     DesktopCaptureAudio,
     PagesPickDisplayMedia,
     NativeDisplayPicker,
-    IsTracing,
     TestExternalLaunches,
     TestChooserEvents,
 }

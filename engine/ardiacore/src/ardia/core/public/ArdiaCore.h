@@ -130,6 +130,7 @@ ARDIACORE_EXPORT
 - (nullable NSString*)loadComponentExtension:(NSString*)path;
 - (void)warmSpareRenderer;
 - (void)holdNavigationsUntilRulesetsOf:(NSString*)extensionId;
+- (BOOL)holdNavigationsUntilRulesetsOf:(NSString*)extensionId renew:(BOOL)renew;
 - (void)releaseNavigationHold:(NSString*)reason;
 - (void)releaseNavigationHoldReady;
 - (void)watchCastRoutes;
@@ -351,6 +352,7 @@ ARDIACORE_EXPORT
 - (BOOL)showAutofillSuggestions:(BOOL)passwords;
 @property(readonly, nullable) NSDictionary<NSString*, NSNumber*>* popupFeatures;
 @property(readonly) NSSize preferredSize;
+- (void)setPopupMaxHeight:(NSInteger)height;
 @end
 
 @interface ArdiaCoreTab (Navigation)

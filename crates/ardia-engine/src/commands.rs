@@ -96,6 +96,9 @@ pub enum TabCommand {
         source: Option<EngineTabId>,
     },
     ClearBoostPreview,
+    SetPopupMaxHeight {
+        height: u32,
+    },
 }
 
 impl TabCommand {
@@ -162,6 +165,7 @@ impl TabCommand {
             Self::SetTemporary { .. } => "setTemporary",
             Self::SetTemporarySource { .. } => "setTemporarySource",
             Self::ClearBoostPreview => "clearBoostPreview",
+            Self::SetPopupMaxHeight { .. } => "setPopupMaxHeight",
         }
     }
 }

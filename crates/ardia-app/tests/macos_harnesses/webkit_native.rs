@@ -83,23 +83,51 @@ mod macos {
     }
 
     const VIDEOS: &str = r#"<!doctype html><title>videos</title><style>body{margin:0}a,button{position:absolute;top:0;height:200px;width:200px}button{left:200px}</style>
-<a id=link href="/videos?v=1">a video</a><button id=play>Play</button><script>
+<a id=link href="/videos?v=1">a video</a><button id=play>Play</button><div id=watched><template shadowrootmode=open></template></div><script>
 const wav = new Uint8Array(44 + 80000).fill(128), view = new DataView(wav.buffer);
 [[0, "RIFF"], [8, "WAVEfmt "], [36, "data"]].forEach(([at, text]) => [...text].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0))));
 [[4, 80036], [16, 16], [24, 8000], [28, 8000], [40, 80000]].forEach(([at, n]) => view.setUint32(at, n, true));
 [[20, 1], [22, 1], [32, 1], [34, 8]].forEach(([at, n]) => view.setUint16(at, n, true));
 const sound = new Blob([wav], { type: "audio/wav" });
-const player = document.body.appendChild(new Audio());
+const kind = location.hash.slice(1);
+const leaks = () => (document.body.dataset.leaked = 1);
+for (const type of ["ardia:shadow-line", "ardia:shadow-probe", "ardia:shadow-root"]) addEventListener(type, leaks, true);
+document.dispatchEvent(new Event("ardia:shadow-ask"));
+const watcher = new MutationObserver(() => {});
+watcher.observe(watched.shadowRoot, { childList: true });
+watched.attachShadow({ mode: "open" });
+for (const { addedNodes } of watcher.takeRecords()) for (const one of addedNodes) for (const type of ["ardia:shadow-probe", "ardia:shadow-root"]) one.addEventListener(type, leaks);
+const home = kind === "closed" || kind === "hurried" ? document.body.appendChild(document.createElement("div")).attachShadow({ mode: "closed" }) : document.body;
+const player = new Audio();
 player.loop = true;
+player.onplay = player.onplaying = player.onpause = () => (document.body.dataset.playing = !player.paused);
+if (kind === "sources") {
+  player.preload = "none";
+  for (const src of ["/missing.wav", URL.createObjectURL(sound)]) player.append(Object.assign(document.createElement("source"), { src, type: "audio/wav" }));
+}
+home.append(player);
+const opener = kind === "hurried" ? document.createElement("div") : link;
+if (kind === "hurried") addEventListener("pointerdown", () => { for (const id of [8, 9]) history.pushState(null, "", "/videos?v=" + id); }, { capture: true, once: true });
+opener.style.cssText = "position:absolute;top:0;left:0;height:200px;width:200px";
+home.append(opener);
+const resume = () => {
+  for (const id of [3, 4]) history.pushState(null, "", "/videos?v=" + id);
+  player.pause();
+  setTimeout(() => {
+    player.play().catch(() => {});
+    document.body.dataset.resumed = 1;
+  }, 300);
+};
 const open = (id) => {
   history.pushState(null, "", "/videos?v=" + id);
   player.src = URL.createObjectURL(sound);
   player.play().catch(() => {});
   document.body.dataset.opened = id;
 };
-link.onclick = (e) => { e.preventDefault(); open(1); };
+opener.onclick = (e) => { e.preventDefault(); open(1); };
 play.onclick = () => { player.play(); document.body.dataset.pressed = 1; };
 new MutationObserver(() => setTimeout(() => open(2), 5500)).observe(document.body, { attributeFilter: ["data-next"] });
+new MutationObserver(resume).observe(document.body, { attributeFilter: ["data-resume"] });
 </script>"#;
 
     fn respond(mut stream: TcpStream, server: &Server) {
@@ -654,25 +682,54 @@ new MutationObserver(() => setTimeout(() => open(2), 5500)).observe(document.bod
             evaluated_on(tab, &format!("post('result', String({code}))"))
                 .is_some_and(|said| said.contains("true"))
         };
-        let playing = "!document.querySelector('audio').paused";
+        let playing = "document.body.dataset.playing === 'true'";
         let settled = |tab: &TabId, done: &str| {
             let done = wait(12, || is(tab, done));
             let _ = wait(1, || false);
             done.then(|| is(tab, playing))
         };
-        for blocked in [false, true] {
+        let allowed = [Some(true); 3];
+        let waits = [Some(false), Some(true), Some(false)];
+        for (blocked, kind, expected, check) in [
+            (
+                false,
+                "",
+                allowed,
+                "on an allowed site a video opened inside the page, Play and the next one all play",
+            ),
+            (
+                true,
+                "",
+                waits,
+                "on a blocked site a video opened inside the page and the next one wait, and Play starts it",
+            ),
+            (
+                true,
+                "#closed",
+                waits,
+                "on a blocked site a video in a closed shadow root waits like one in the page",
+            ),
+            (
+                true,
+                "#hurried",
+                waits,
+                "on a blocked site a press the page used up before it reached a closed shadow root doesn't start a video",
+            ),
+            (
+                true,
+                "#sources",
+                [None, Some(true), Some(true)],
+                "on a blocked site a video somebody chose resumes after its first source failed",
+            ),
+        ] {
             site_settings::remember_policy(
                 "native-test",
                 base,
                 &serde_json::json!({ "autoplay": { "value": if blocked { "block" } else { "allow" } } }),
             );
             let seen: Seen = Arc::new(Mutex::new(Vec::new()));
-            let tab = TabId::new(if blocked {
-                "videos-blocked"
-            } else {
-                "videos-allowed"
-            });
-            let opened = page::open(spec(&tab, format!("{base}/videos"), &seen)).is_some();
+            let tab = TabId::new(format!("videos-{blocked}{kind}"));
+            let opened = page::open(spec(&tab, format!("{base}/videos{kind}"), &seen)).is_some();
             let window = host_in_window(&tab);
             let loaded = opened
                 && wait(10, || {
@@ -682,14 +739,29 @@ new MutationObserver(() => setTimeout(() => open(2), 5500)).observe(document.bod
                     )
                 });
             let mut told = [None; 3];
+            let mut leaked = true;
             if let Some(window) = &window {
-                click_at(&tab, window, 100.0);
-                told[0] = settled(&tab, "document.body.dataset.opened === '1'");
+                let resumes = kind == "#sources";
+                if !resumes {
+                    click_at(&tab, window, 100.0);
+                    told[0] = settled(&tab, "document.body.dataset.opened === '1'");
+                }
                 click_at(&tab, window, 300.0);
                 told[1] = settled(&tab, "document.body.dataset.pressed === '1'");
-                let _ = evaluated_on(&tab, "document.body.dataset.next = 1; post('result', '1')");
-                told[2] = settled(&tab, "document.body.dataset.opened === '2'");
-                eprintln!("blocked {blocked}: link, Play, next video {told:?}");
+                let (then, done) = if resumes {
+                    ("resume", "document.body.dataset.resumed === '1'")
+                } else {
+                    ("next", "document.body.dataset.opened === '2'")
+                };
+                let _ = evaluated_on(
+                    &tab,
+                    &format!("document.body.dataset.{then} = 1; post('result', '1')"),
+                );
+                told[2] = settled(&tab, done);
+                leaked = is(&tab, "document.body.dataset.leaked === '1'");
+                eprintln!(
+                    "blocked {blocked} {kind}: link, Play, {then} {told:?}, closed root leaked {leaked}"
+                );
                 unsafe {
                     if let Some(view) = page::view(&tab) {
                         let _: () = msg_send![view.0.cast::<AnyObject>(), removeFromSuperview];
@@ -698,14 +770,7 @@ new MutationObserver(() => setTimeout(() => open(2), 5500)).observe(document.bod
                 }
             }
             page::close(&tab);
-            run.check(
-                if blocked {
-                    "on a blocked site a video opened inside the page and the next one wait, and Play starts it"
-                } else {
-                    "on an allowed site a video opened inside the page, Play and the next one all play"
-                },
-                loaded && told == [Some(!blocked), Some(true), Some(!blocked)],
-            );
+            run.check(check, loaded && told == expected && !leaked);
         }
         site_settings::remember_policy("native-test", base, &serde_json::json!({}));
     }

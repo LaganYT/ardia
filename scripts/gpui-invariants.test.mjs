@@ -7065,7 +7065,11 @@ test("a desktop engine serves page views exactly when its host answers the nativ
   }
   for (const path of refocusers) {
     const owner = path.replace(/\/page_focus\.rs$/, "/mod.rs");
-    assert.match(withoutComments(read(owner)), /self\.keyboard\.follow\(&self\.focus, &self\.host, window, cx\)/,
+    const drawn = functionBody(withoutComments(read(owner)), "render") ?? "";
+    const followed = /self\.follow_who_takes_keys\(window, cx\);/.test(drawn)
+      ? functionBody(withoutComments(read(owner.replace(/\.rs$/, "/key_follow.rs"))), "follow_who_takes_keys") ?? ""
+      : drawn;
+    assert.match(followed, /self\.keyboard\.follow\(&self\.focus, &self\.host, window, cx\)/,
       `${owner}: a window that hands a viewless page the keyboard must claim it back when one of its own controls takes focus, or typing goes to the page (#12968)`);
   }
   assert.match(withoutComments(read("crates/ardia-ui/src/window/keyboard_claim.rs")), /fn focus_field\([\s\S]*?take_keyboard_from_page\([\s\S]*?focus_input\(/);

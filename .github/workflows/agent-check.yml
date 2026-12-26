@@ -315,7 +315,7 @@ jobs:
           retention-days: 3
       - name: Discard local sticky disk writes
         if: always() && steps.sticky_reader.outcome == 'success'
-        run: .agent-check-tools/scripts/ci/gpui-linux-sticky.sh discard /home/runner/.gpui-cache/linux
+        run: .agent-check-tools/scripts/ci/gpui-linux-sticky.sh discard /home/runner/.gpui-cache/linux stop-leftovers
 
   cleanup:
     name: Delete the scratch branch

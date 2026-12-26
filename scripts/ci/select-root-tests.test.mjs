@@ -72,7 +72,7 @@ test("Checks scopes a local merge and push without a PR files API or a second ch
     git("commit", "-qm", "fixture");
     return git("rev-parse", "HEAD");
   }
-  const all = ["code", "repo", "docs", "pin", "vault", "translate", "site"];
+  const all = ["code", "repo", "docs", "pin", "vault", "translate", "site", "dashboard"];
   function check(name, event, expected, baseSha) {
     const { BASE_SHA: _, ...restFilterEnv } = filter.env;
     const env = {
@@ -120,6 +120,12 @@ test("Checks scopes a local merge and push without a PR files API or a second ch
   const page = git("rev-parse", "HEAD");
   commit("packages/core/src/ingestKeys.ts");
   check("push", { before: page }, ["code", "repo", "site"]);
+  const keys = git("rev-parse", "HEAD");
+  commit("apps/site/src/data/telemetry.ts");
+  check("push", { before: keys }, ["repo", "site", "dashboard"]);
+  const telemetry = git("rev-parse", "HEAD");
+  commit("apps/dashboard/src/router.tsx");
+  check("push", { before: telemetry }, ["repo", "dashboard"]);
 });
 
 test("full runs and unavailable file lists plan ten shards", () => {

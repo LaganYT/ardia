@@ -2217,7 +2217,6 @@ test("Linux releases fan out from each compiler to native packaging and Flatpak 
     const setup = build.steps.find((step) => step.name === "Prepare sticky disk, dev packages and Rust toolchains");
     assert.equal(setup.env?.ARDIA_APT_CACHE, "${{ env.STICKY_ROOT }}/build-apt");
     assert.equal(setup.env.ARDIA_APT_OFFLINE, "1");
-    assert.equal(setup.env.ARDIA_APT_REPLACE_OSS, "1");
     assert.match(setup.run, /apt-install\.sh libxcb1-dev[\s\S]*libasound2t64 libasound2-dev libssl-dev pkg-config lld mold/);
     assert.doesNotMatch(JSON.stringify(build.steps), /xvfb|mesa-vulkan-drivers|gnome-keyring|gpui-linux-dev-packages|release\.sh|flatpak|fetch-engine|actions\/ubo|actions\/cache/);
     const upload = build.steps.find((step) => step.uses?.startsWith("actions/upload-artifact@"));

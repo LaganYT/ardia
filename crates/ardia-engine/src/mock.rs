@@ -4,6 +4,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
 
+mod backend;
 mod capture_fixtures;
 mod downloads;
 mod extension_tabs;
@@ -126,6 +127,7 @@ struct MockState {
     windows: BTreeMap<EngineWindowId, MockWindow>,
     tabs: BTreeMap<EngineTabId, MockTab>,
     calls: Vec<MockCall>,
+    clipboard: Option<backend::MockClipboard>,
     scroll_observer: bool,
     auto_pip: bool,
     pip_close_pauses_video: bool,
@@ -490,15 +492,6 @@ impl MockBrowserEngine {
         let engine = Self::new();
         engine.run_with_args(&[]).expect("the mock always starts");
         engine
-    }
-
-    pub fn reporting(self, backend: EngineBackend) -> Self {
-        self.report_backend(backend);
-        self
-    }
-
-    pub fn report_backend(&self, backend: EngineBackend) {
-        *self.reported_backend.write() = backend;
     }
 
     fn install_builtin_services(&self) {

@@ -3156,11 +3156,172 @@ document.dispatchEvent(new MouseEvent("click", {{ bubbles: true, cancelable: tru
         page::close(&tab);
     }
 
+    fn a_private_tab_keeps_its_back_list_in_memory_until_its_window_closes(
+        run: &mut Run,
+        base: &str,
+    ) {
+        let tab = TabId::new("native-private-sleep");
+        let profile = "native-window@native-private";
+        let third = format!("{base}/third");
+        let private = |url: String, seen: &Seen| PageSpec {
+            private: true,
+            profile: profile.into(),
+            ..spec(&tab, url, seen)
+        };
+        let landed = |seen: &Seen, back: bool| {
+            any(seen, |e| {
+                matches!(e, WebKitEvent::Navigation(n)
+                    if n.url == third && !n.loading && n.can_go_back == back)
+            })
+        };
+        let slept: Seen = Arc::new(Mutex::new(Vec::new()));
+        let first = page::open(private(format!("{base}/strict"), &slept)).is_some()
+            && wait(10, titled(&slept, "strict"));
+        page::load(&tab, &third);
+        let visited = first && wait(10, || landed(&slept, true));
+        page::close(&tab);
+        page::flush_history();
+        let woken: Seen = Arc::new(Mutex::new(Vec::new()));
+        run.check(
+            "a private tab that slept keeps its Back list",
+            visited
+                && page::open(private(third.clone(), &woken)).is_some()
+                && wait(15, || landed(&woken, true)),
+        );
+        page::close(&tab);
+        let ordinary = TabId::new("native-ordinary-sleep");
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let opened = page::open(spec(&ordinary, format!("{base}/strict"), &seen)).is_some()
+            && wait(10, titled(&seen, "strict"));
+        page::close(&ordinary);
+        page::flush_history();
+        let hex = ardia_app::webkit::page_text::hex_upper;
+        let saved = scratch_folder().join("Chromium").join("WebKit Tab History");
+        let of = |profile: &str| saved.join(format!("p{}", hex(profile)));
+        let written = of("native-test").join(hex(ordinary.as_str())).exists();
+        run.check(
+            "a private tab's list is never written, and an ordinary tab's is",
+            visited && opened && written && !of(profile).exists() && !of("native-private").exists(),
+        );
+        page::end_private_session(profile);
+        let after: Seen = Arc::new(Mutex::new(Vec::new()));
+        run.check(
+            "a private tab's list is gone once its window closed",
+            visited
+                && page::open(private(third.clone(), &after)).is_some()
+                && wait(15, || landed(&after, false)),
+        );
+        page::close(&tab);
+        page::end_private_session(profile);
+    }
+
+    fn clearing_history_reaches_the_sleeping_and_open_tabs_of_private_windows(
+        run: &mut Run,
+        base: &str,
+    ) {
+        let profile = "native-window@native-private-clear";
+        let sibling = "native-other-window@native-private-clear";
+        let third = format!("{base}/third");
+        let private = |tab: &TabId, profile: &str, url: String, seen: &Seen| PageSpec {
+            private: true,
+            profile: profile.into(),
+            ..spec(tab, url, seen)
+        };
+        let landed = |seen: &Seen, back: bool| {
+            any(seen, |e| {
+                matches!(e, WebKitEvent::Navigation(n)
+                    if n.url == third && !n.loading && n.can_go_back == back)
+            })
+        };
+        let visit = |tab: &TabId, profile: &str| {
+            let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+            let first = page::open(private(tab, profile, format!("{base}/strict"), &seen))
+                .is_some()
+                && wait(10, titled(&seen, "strict"));
+            page::load(tab, &third);
+            first && wait(10, || landed(&seen, true))
+        };
+        let wakes = |tab: &TabId, profile: &str, back: bool| {
+            let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+            let woke = page::open(private(tab, profile, third.clone(), &seen)).is_some()
+                && wait(15, || landed(&seen, back));
+            page::close(tab);
+            woke
+        };
+        let clear = |profile: &str, history: bool, since_ms: Option<f64>| {
+            let (done, cleared) = std::sync::mpsc::channel();
+            page::clear_browsing_data(
+                profile,
+                history,
+                !history,
+                false,
+                since_ms,
+                Box::new(move |ok| {
+                    let _ = done.send(ok);
+                }),
+            );
+            wait(10, || cleared.try_recv() == Ok(true))
+        };
+        let [asleep, neighbour, open] = [
+            "native-clear-asleep",
+            "native-clear-neighbour",
+            "native-clear-open",
+        ]
+        .map(TabId::new);
+        let slept = visit(&asleep, profile);
+        page::close(&asleep);
+        let slept_too = visit(&neighbour, sibling);
+        page::close(&neighbour);
+        let still_open = visit(&open, profile);
+        let cleared = clear(profile, true, None);
+        page::close(&open);
+        run.check(
+            "clearing a private window's history drops a sleeping tab's Back list",
+            slept && cleared && wakes(&asleep, profile, false),
+        );
+        run.check(
+            "and the list of a sleeping tab in another window of the same private session",
+            slept_too && cleared && wakes(&neighbour, sibling, false),
+        );
+        run.check(
+            "a private tab that was open during the clear sleeps without its old list",
+            still_open && cleared && wakes(&open, profile, false),
+        );
+        let slept = visit(&asleep, profile);
+        page::close(&asleep);
+        let still_open = visit(&open, profile);
+        let cleared = clear("native-private-clear", true, None);
+        page::close(&open);
+        run.check(
+            "clearing an ordinary window's history drops the Back list of its profile's sleeping private tab",
+            slept && cleared && wakes(&asleep, profile, false),
+        );
+        run.check(
+            "and of its private tab that was open during the clear",
+            still_open && cleared && wakes(&open, profile, false),
+        );
+        let long_ago = visit(&asleep, profile);
+        page::close(&asleep);
+        let tomorrow = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |now| now.as_secs_f64() * 1000.0 + 86_400_000.0);
+        let spared = clear("native-other-profile", true, None)
+            && clear(profile, false, None)
+            && clear("native-private-clear", true, Some(tomorrow));
+        run.check(
+            "clears of another profile, of site data and of a later time leave a private tab's Back list alone",
+            long_ago && spared && wakes(&asleep, profile, true),
+        );
+        page::end_private_session(profile);
+    }
+
     const RESTORED_GROUPS: &[Group] = groups![
         a_stop_before_a_restored_load_starts_ends_it(base, server),
         a_restored_loads_stop_waits_only_for_its_own_start(base, server),
         reload_loads_a_tab_left_without_a_page(base, server),
         a_tab_opened_again_before_its_history_is_written_keeps_its_back_list(base),
+        a_private_tab_keeps_its_back_list_in_memory_until_its_window_closes(base),
+        clearing_history_reaches_the_sleeping_and_open_tabs_of_private_windows(base),
     ];
 
     const LAST_GROUPS: &[Group] = groups![

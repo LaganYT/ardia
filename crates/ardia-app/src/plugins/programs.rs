@@ -1065,7 +1065,7 @@ fn older_than(path: &Path, seconds: u64) -> bool {
     })
 }
 
-fn sweep_locked(plugin: &str, places: &Places, keep_current: bool) {
+fn sweep_locked(_held: &FileLock, plugin: &str, places: &Places, keep_current: bool) {
     let plugin_store = places.plugin_store(plugin);
     let Ok(entries) = std::fs::read_dir(&plugin_store) else {
         return;
@@ -1124,7 +1124,7 @@ pub fn install_adopting(
     adoption: Option<&LegacyInstall>,
     trusted: Option<std::sync::Arc<Pinned>>,
 ) -> Result<Linked, String> {
-    let Some(_held) = plugin_lock(places, plugin) else {
+    let Some(held) = plugin_lock(places, plugin) else {
         return Err("its program folder couldn't be locked".into());
     };
     if let Some(program) = programs.iter().find(|p| !os::launchable_path(&p.path)) {
@@ -1346,7 +1346,7 @@ pub fn install_adopting(
         let keeping = programs.iter().map(|p| p.name.clone()).collect();
         unlink_others(plugin, &keeping, places, bin);
     }
-    sweep_locked(plugin, places, true);
+    sweep_locked(&held, plugin, places, true);
     let linked: Vec<String> = linked.into_iter().map(|(name, _)| name).collect();
     let mut adopted = match &legacy {
         Some(l) if l.outcome == Adoption::Failed => Adoption::Failed,
@@ -1375,7 +1375,7 @@ fn unlink_plugin(plugin: &str, places: &Places) {
     }
 }
 
-fn withdraw_locked(plugin: &str, places: &Places, keep_copy: bool) {
+fn withdraw_locked(held: &FileLock, plugin: &str, places: &Places, keep_copy: bool) {
     unlink_plugin(plugin, places);
     let plugin_store = places.plugin_store(plugin);
     if !is_real_folder(&plugin_store) {
@@ -1388,22 +1388,22 @@ fn withdraw_locked(plugin: &str, places: &Places, keep_copy: bool) {
         pointer::remove(&plugin_store, link);
     }
     if !keep_copy {
-        sweep_locked(plugin, places, false);
+        sweep_locked(held, plugin, places, false);
     }
 }
 
 pub fn withdraw(plugin: &str, places: &Places, keep_copy: bool) {
-    let Some(_held) = plugin_lock(places, plugin) else {
+    let Some(held) = plugin_lock(places, plugin) else {
         return;
     };
-    withdraw_locked(plugin, places, keep_copy);
+    withdraw_locked(&held, plugin, places, keep_copy);
 }
 
 pub fn remove(plugin: &str, places: &Places) -> bool {
-    let Some(_held) = plugin_lock(places, plugin) else {
+    let Some(held) = plugin_lock(places, plugin) else {
         return false;
     };
-    withdraw_locked(plugin, places, false);
+    withdraw_locked(&held, plugin, places, false);
     let plugin_store = places.plugin_store(plugin);
     if !is_real_folder(&plugin_store) {
         return true;

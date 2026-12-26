@@ -1469,6 +1469,24 @@ fn looking_for_a_live_lease_never_changes_the_lease_folder() {
 }
 
 #[test]
+fn a_copy_whose_folder_cant_be_read_to_the_end_never_passes() {
+    let s = scratch();
+    let copy = s.root.join("copy");
+    crate::test_folders::create_dir_all(&copy).unwrap();
+    let program = copy.join("kit");
+    std::fs::write(&program, b"kit").unwrap();
+    crate::fs_modes::set_mode(&program, 0o644).unwrap();
+    let whole = || std::fs::read_dir(&copy).unwrap();
+    let cut_short = || whole().chain([Err(std::io::Error::other("read failed"))]);
+    assert_eq!(tree::sorted_names(whole()).unwrap(), ["kit"]);
+    assert!(tree::sorted_names(cut_short()).is_err());
+    assert!(tree::are_plain(whole(), true));
+    assert!(!tree::are_plain(cut_short(), true));
+    assert!(tree::seal_all(whole()));
+    assert!(!tree::seal_all(cut_short()));
+}
+
+#[test]
 fn a_program_path_a_cmd_launcher_cant_spell_is_refused_up_front() {
     assert!(os::cmd::launchable("bin/kit.cmd"));
     assert!(os::cmd::launchable("tools/v1.2/kit-cli.exe"));

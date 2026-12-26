@@ -5309,8 +5309,7 @@ test("Mobile core coalesces main pushes, scopes ios_native without negations, sp
   const androidSteps = doc.jobs.android.steps;
   assert.equal(androidSteps.find((step) => step.name === "Checkout Rust workspace for XCFramework build"), undefined);
   const androidPrebuilt = androidSteps.find((step) => step.id === "prebuilt");
-  assert.ok(androidPrebuilt.with.key.includes("${{ needs.changes.outputs.mobile_lock_hash }}"));
-  assert.ok(!androidPrebuilt.with.key.includes("'Cargo.lock'"));
+  assert.equal(androidPrebuilt.with.lock_hash, "${{ needs.changes.outputs.mobile_lock_hash }}");
   const androidRustEnv = androidSteps.find((step) => step.id === "env");
   assert.equal(androidRustEnv.with.lock_hash, "${{ needs.changes.outputs.mobile_lock_hash }}");
   assert.equal(androidRustEnv.with.cache_window_hours, "24");

@@ -3575,7 +3575,7 @@ test("smoke scripts never launch in the foreground or touch live profiles or the
 function localPaths(source, path) {
   const repo = /(?:^|[\s"'=`(])((?:\.\/)?(?:scripts|\.github\/(?:workflows|release|actions)|\.claude\/skills)\/[\w./-]+\.(?:mjs|cjs|js|sh|ps1|py|swift|ya?ml|json|plist|html|png|svg|icns))(?=[\s"'\x60;),:|]|$)/gm;
   const paths = matches(source, repo);
-  for (const action of matches(source, /\buses:\s*\.\/([^\s#"']+)/g)) {
+  for (const action of matches(source, /\buses:\s*\.\/(?:\.agent-check-tools\/)?([^\s#"']+)/g)) {
     if (!action.endsWith(".yml") && !action.endsWith(".yaml")) {
       paths.push(existsSync(join(root, action, "action.yaml")) ? `${action}/action.yaml` : `${action}/action.yml`);
     } else {

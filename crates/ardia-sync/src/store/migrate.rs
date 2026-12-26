@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 
 use super::durable::{Barrier, Durable, MAX_READ, flush_dir_barrier, write_atomic};
 use super::model::{
-    CommitError, Effect, Generation, HeadId, OpenError, Scopes, Txn, new_setup, new_sgen,
+    CommitError, Effect, Generation, HeadId, OpenError, Scopes, new_setup, new_sgen,
 };
 use super::writer::store_root;
 use super::{StoreHandle, SyncStore, shared};
@@ -1349,6 +1349,10 @@ fn unread_parts(fs: &dyn Durable, dir: &Path) -> io::Result<Vec<String>> {
     ))
 }
 
+mod holds;
+pub use holds::{held_keys, hold_key, keys_wait, read_held_keys};
+use holds::{release_held_keys, release_or_log};
+
 #[cfg(not(unix))]
 #[path = "migrate/non_unix.rs"]
 mod discard;
@@ -1544,72 +1548,6 @@ fn left_unmoved(consent: Option<&Consent>, over: &str) {
 fn failed(consent: Option<&Consent>, problem: OpenError) -> OpenError {
     counts::add_for(consent, MIGRATION_FAILURES, 1);
     problem
-}
-
-pub fn read_held_keys(fs: &dyn Durable, data_dir: &Path) -> io::Result<Vec<String>> {
-    fs.read(&store_root(data_dir).join(KEYS_HELD))?
-        .map(|bytes| serde_json::from_slice(&bytes).map_err(io::Error::other))
-        .transpose()
-        .map(Option::unwrap_or_default)
-}
-
-pub fn held_keys(fs: &dyn Durable, data_dir: &Path) -> Vec<String> {
-    read_held_keys(fs, data_dir).unwrap_or_default()
-}
-
-pub fn hold_key(fs: &dyn Durable, data_dir: &Path, device: &str) -> io::Result<()> {
-    let mut held = read_held_keys(fs, data_dir)?;
-    if held.iter().any(|known| known == device) {
-        return Ok(());
-    }
-    held.push(device.to_owned());
-    let bytes = serde_json::to_vec(&held).map_err(io::Error::other)?;
-    write_atomic(fs, &store_root(data_dir), KEYS_HELD, &bytes)
-}
-
-fn release_held_keys(
-    store: &mut SyncStore,
-    fs: &dyn Durable,
-    data_dir: &Path,
-) -> Result<Option<HeadId>, CommitError> {
-    let held =
-        read_held_keys(fs, data_dir).map_err(|problem| CommitError::Io(problem.to_string()))?;
-    if held.is_empty() || !store.initialized() || sealed_legacy_left(fs, data_dir) {
-        return Ok(None);
-    }
-    let head = store.head();
-    let effects: Vec<Effect> = held
-        .into_iter()
-        .filter(|device| head.device.as_deref() != Some(device.as_str()))
-        .map(|device| Effect::ForgetKey { device })
-        .collect();
-    let released = if effects.is_empty() {
-        None
-    } else {
-        let base = head.id;
-        let setup = head.setup.clone();
-        Some(store.commit(
-            base,
-            Txn {
-                setup,
-                effects,
-                ..Txn::default()
-            },
-        )?)
-    };
-    let root = store_root(data_dir);
-    fs.remove(&root.join(KEYS_HELD))
-        .and_then(|()| fs.fsync_dir(&root))
-        .map_err(|problem| CommitError::Io(problem.to_string()))?;
-    Ok(released)
-}
-
-fn release_or_log(store: &mut SyncStore, fs: &dyn Durable, data_dir: &Path) {
-    if let Err(problem) = release_held_keys(store, fs, data_dir) {
-        log::warn!(
-            "[sync] the old sync files are gone, but their key wasn't let go yet: {problem}"
-        );
-    }
 }
 
 fn commit_generation(store: &mut SyncStore, mut next: Generation) -> Result<HeadId, CommitError> {
@@ -1946,7 +1884,7 @@ mod tests {
     use super::super::durable::RealFs;
     use super::super::effects::{EffectOutcome, Outside};
     use super::super::harness::recording::{Image, Op as FsOp, Recorder, RecordingFs, Variant};
-    use super::super::{invariants, read_head_doc};
+    use super::super::{Txn, invariants, read_head_doc};
     use super::*;
 
     const ENTROPY: [u8; 32] = [9u8; 32];
@@ -3630,7 +3568,141 @@ mod tests {
         assert!(read_bytes(&state) == folded && held(&d).is_empty());
     }
 
-    #[cfg(not(unix))]
+    #[test]
+    fn a_key_is_never_let_go_while_a_power_cut_could_bring_back_a_file_it_opens() {
+        let _quiet = quiet();
+        let root = Path::new(ROOT);
+        let base = image_of(|dir| {
+            fixture("with-device", dir);
+            migrate(dir);
+            let copy = legacy_aside(dir, 7);
+            fs::create_dir(&copy).unwrap();
+            fs::write(copy.join(legacy_part(3)), b"unread").unwrap();
+            fs::write(dir.join(legacy_part(9)), b"unread").unwrap();
+            hold_key(&RealFs, dir, "OLD").unwrap();
+        });
+        let copy = legacy_aside(root, 7);
+        let settle_after_discard = |f: &Arc<RecordingFs>, unflushed: &str| {
+            let mut s = SyncStore::open(root, f.clone()).unwrap();
+            f.remove(&copy.join(legacy_part(3))).unwrap();
+            f.remove(&root.join(legacy_part(9))).unwrap();
+            if unflushed != "the data folder" {
+                f.fsync_dir(root).unwrap();
+            }
+            match unflushed {
+                "the data folder" => f.fsync_dir(&copy).unwrap(),
+                "the store folder" => f.remove_dir_all(&copy).unwrap(),
+                _ => {}
+            }
+            let before = f.recorder.boundaries();
+            let _ = settle(&mut s, root, f.as_ref(), &key_for_dev);
+            before
+        };
+        let safe_after_a_power_cut = |f: &Arc<RecordingFs>, at: &str| {
+            for variant in f.variants() {
+                let cut = fs_from(&f.image(variant), Recorder::default());
+                let held = read_held_keys(cut.as_ref(), root).map_or(true, |held| held == ["OLD"]);
+                assert!(
+                    held || !sealed_legacy_left(cut.as_ref(), root),
+                    "{at}, {variant:?}"
+                );
+            }
+        };
+        let let_go = |f: &Arc<RecordingFs>| {
+            held_keys(f.as_ref(), root).is_empty()
+                && forgets(&reopen_on(f)).contains(&"OLD".to_owned())
+        };
+        let mut checked = 0;
+        for unflushed in ["the copy", "the data folder", "the store folder"] {
+            let clean = fs_from(&base, Recorder::default());
+            assert!(sealed_legacy_left(clean.as_ref(), root));
+            let before = settle_after_discard(&clean, unflushed);
+            let total = clean.recorder.boundaries();
+            safe_after_a_power_cut(&clean, unflushed);
+            assert!(let_go(&clean), "{unflushed}");
+            for k in before..total {
+                let at = format!("{unflushed}, step {k} of {before}..{total}");
+                let crashed = crashed_fs(&base, k);
+                settle_after_discard(&crashed, unflushed);
+                safe_after_a_power_cut(&crashed, &format!("{at} crashes"));
+                let rec = Recorder::default();
+                rec.fail_at(k);
+                let failing = fs_from(&base, rec);
+                settle_after_discard(&failing, unflushed);
+                safe_after_a_power_cut(&failing, &format!("{at} fails"));
+                settle_on(&failing).unwrap();
+                safe_after_a_power_cut(&failing, &format!("{at} fails once"));
+                assert!(let_go(&failing), "{at}");
+                checked += 1;
+            }
+        }
+        assert!(checked >= 15, "{checked}");
+    }
+
+    #[test]
+    fn a_stop_or_a_launch_after_a_failed_flush_keeps_the_key_until_the_flush_works() {
+        let _quiet = quiet();
+        for stopping in [false, true] {
+            let d = if stopping {
+                let d = with_device();
+                for name in legacy_names(&d) {
+                    fs::remove_file(d.join(name)).unwrap();
+                }
+                d
+            } else {
+                migrated_device()
+            };
+            let copy = legacy_aside(&d, 7);
+            fs::create_dir_all(&copy).unwrap();
+            hold_key(&RealFs, &d, "OLD").unwrap();
+            let unflushed = TestFs {
+                weak_dir: Some(copy),
+                ..Default::default()
+            };
+            if stopping {
+                stop_on(&unflushed, &d, None).1.unwrap();
+            } else {
+                let mut s = open_real(&d);
+                settle(&mut s, &d, &unflushed, &key_for_dev).unwrap();
+            }
+            let forgotten = || forgets(&reopen(&d)).contains(&"OLD".to_owned());
+            assert_eq!(held(&d)[0], "OLD", "stopping: {stopping}");
+            assert!(!forgotten(), "stopping: {stopping}");
+            migrate(&d);
+            assert!(held(&d).is_empty() && forgotten(), "stopping: {stopping}");
+        }
+    }
+
+    #[test]
+    fn another_key_waits_until_the_held_ones_are_let_go() {
+        let _quiet = quiet();
+        let d = migrated_device();
+        hold_key(&RealFs, &d, "OLD").unwrap();
+        assert!(!sealed_legacy_left(&RealFs, &d));
+        let mut s = reopen(&d);
+        let (base, setup) = (s.head().id, s.head().setup.clone());
+        let t = Txn {
+            setup,
+            effects: vec![Effect::ForgetKey {
+                device: "LISTED".into(),
+            }],
+            ..Txn::default()
+        };
+        s.commit(base, t).unwrap();
+        assert!(!has_forget(&run_chains(&mut s, false, false)));
+        drop(s);
+        let s = reopen_stopped(&d, None);
+        assert!(!forgets(&s).contains(&"DEV".to_owned()));
+        assert_eq!(held(&d), ["OLD", "DEV"]);
+        drop(s);
+        migrate(&d);
+        let mut s = reopen(&d);
+        for key in ["LISTED", "OLD", "DEV"] {
+            assert!(forgets(&s).contains(&key.to_owned()), "{key}");
+        }
+        assert!(held(&d).is_empty() && has_forget(&run_chains(&mut s, false, false)));
+    }
+
     #[test]
     fn discarding_again_after_a_failed_flush_flushes_before_letting_go_of_the_key() {
         let _quiet = quiet();

@@ -572,7 +572,7 @@ impl SyncEngine {
                 && chosen.starts_with(&drive),
             exists,
             writable: exists && writable(&chosen),
-            has_sync_data: exists && vault::has_sync_data(&chosen),
+            has_sync_data: exists && vault::has_sync_data(&chosen).unwrap_or(false),
             drive_cleanup_pending: drive::configured() && self.pending_drive_cleanup().is_some(),
         }
     }
@@ -586,7 +586,7 @@ impl SyncEngine {
             self.policy().platform,
             path,
             enabled_folder.as_deref(),
-            |path| vault::has_sync_data(Path::new(path)),
+            |path| vault::has_sync_data(Path::new(path)).unwrap_or(false),
         )
         .or_else(|| self.default_folder_path())
         .map(|path| self.folder_info(Some(&path)));
@@ -2038,6 +2038,10 @@ impl SyncEngine {
         if !self.policy().folder_sync_supported && google_drive_account(folder).is_none() {
             return Err(TurnOnError::Folder(SYNC_FOLDERS_UNSUPPORTED.to_owned()));
         }
+        if google_drive_account(folder).is_none() {
+            vault::has_sync_data(Path::new(folder))
+                .map_err(|problem| TurnOnError::Folder(problem.to_string()))?;
+        }
         let device = ardia_state::sync_engine::sync_core::new_file_id()
             .map_err(|_| TurnOnError::Unavailable)?;
         let entropy = ardia_state::sync_engine::sync_core::phrase::generate_entropy()
@@ -2115,6 +2119,7 @@ impl SyncEngine {
                     .is_empty()
             } else {
                 vault::has_sync_data(Path::new(&folder))
+                    .map_err(|_| PhraseProblem::FolderMissing)?
             };
             return Err(if found {
                 PhraseProblem::Mismatch

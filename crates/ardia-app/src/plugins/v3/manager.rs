@@ -221,8 +221,8 @@ impl Manager {
 
     pub fn start(self: &Arc<Self>) {
         {
-            let _serial = self.lifecycle.lock();
             let _turn = self.folders().replace();
+            let _serial = self.lifecycle.lock();
             super::official::interrupted::repair(&self.config.data_dir, &self.official_root());
         }
         let started = Instant::now();

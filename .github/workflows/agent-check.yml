@@ -242,6 +242,12 @@ jobs:
         run: |
           npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/ast-grep" @ast-grep/cli@0.51.3
           echo "$RUNNER_TEMP/ast-grep/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Close Windows' setup screen, which covers the Arm64 desktop
+        if: inputs.runner == 'windows-arm'
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: powershell
+        run: .agent-check-tools/scripts/ci/clear-windows-desktop.ps1
       - name: Run
         id: command
         env:

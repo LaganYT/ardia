@@ -11,8 +11,10 @@ import time
 
 CHECK_SECONDS = 0.2
 STOP_SECONDS = 10
+FLUSH_SECONDS = 5
 JOBS = "interruptible-job"
 PR_SET_CHILD_SUBREAPER = 36
+SIGNALS = (signal.SIGINT, signal.SIGTERM)
 
 
 def at_once(work, items, workers):
@@ -59,8 +61,31 @@ def adopt_orphans():
             warn(f"the kernel won't hand over orphans ({os.strerror(ctypes.get_errno())})")
 
 
+def keep_stopping(*_):
+    return
+
+
+def hold_signals():
+    for number in SIGNALS:
+        signal.signal(number, keep_stopping)
+
+
+def interrupted(number, frame):
+    hold_signals()
+    while frame is not None:
+        if frame.f_code is interrupted.__code__:
+            return
+        frame = frame.f_back
+    raise KeyboardInterrupt(number)
+
+
+def flush():
+    with contextlib.suppress(OSError):
+        sys.stdout.flush()
+
+
 def stop_all(jobs=False):
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    hold_signals()
     known = set()
     end = time.monotonic() + STOP_SECONDS
     while time.monotonic() < end:
@@ -86,12 +111,24 @@ def stop_all(jobs=False):
 
 
 def run(main):
-    adopt_orphans()
     try:
-        return main()
-    except KeyboardInterrupt:
+        adopt_orphans()
+        for number in SIGNALS:
+            if signal.getsignal(number) != signal.SIG_IGN:
+                signal.signal(number, interrupted)
+        result = main()
+        for number in SIGNALS:
+            if signal.getsignal(number) is interrupted:
+                signal.signal(number, signal.SIG_DFL)
+        return result
+    except KeyboardInterrupt as stopped:
+        number = stopped.args[0] if stopped.args else signal.SIGINT
         stop_all()
-        sys.stdout.flush()
-        signal.signal(signal.SIGINT, signal.SIG_DFL)
-        signal.raise_signal(signal.SIGINT)
-        os._exit(130)
+        try:
+            flusher = threading.Thread(target=flush, daemon=True)
+            flusher.start()
+            flusher.join(FLUSH_SECONDS)
+        finally:
+            signal.signal(number, signal.SIG_DFL)
+            signal.raise_signal(number)
+            os._exit(128 + number)

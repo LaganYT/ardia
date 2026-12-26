@@ -105,11 +105,22 @@ if (kind === "sources") {
   player.preload = "none";
   for (const src of ["/missing.wav", URL.createObjectURL(sound)]) player.append(Object.assign(document.createElement("source"), { src, type: "audio/wav" }));
 }
+if (kind === "framedknown") {
+  player.play().catch(() => {});
+  player.pause();
+}
 home.append(player);
-const opener = kind === "hurried" ? document.createElement("div") : link;
+const opener = kind === "hurried" || kind.startsWith("framed") ? document.createElement("div") : link;
 if (kind === "hurried") addEventListener("pointerdown", () => { for (const id of [8, 9]) history.pushState(null, "", "/videos?v=" + id); }, { capture: true, once: true });
 opener.style.cssText = "position:absolute;top:0;left:0;height:200px;width:200px";
 home.append(opener);
+if (kind.startsWith("framed")) {
+  const host = document.createElement("div");
+  host.attachShadow({ mode: "closed" }).append(opener, ...(kind === "framed" ? [] : [player]));
+  const frame = document.body.appendChild(document.createElement("iframe"));
+  frame.style.cssText = "position:absolute;top:0;left:0;height:200px;width:200px;border:0";
+  frame.contentDocument.body.append(host);
+}
 const resume = () => {
   for (const id of [3, 4]) history.pushState(null, "", "/videos?v=" + id);
   player.pause();
@@ -711,6 +722,24 @@ new MutationObserver(resume).observe(document.body, { attributeFilter: ["data-re
             ),
             (
                 true,
+                "#framed",
+                waits,
+                "on a blocked site a press in a shadow root that moved into a frame doesn't start a video on the page",
+            ),
+            (
+                true,
+                "#framedknown",
+                [Some(true), None, None],
+                "on a blocked site a press in a frame starts a video Ardia knew before it moved there",
+            ),
+            (
+                true,
+                "#framedplayer",
+                [Some(true), None, None],
+                "on a blocked site a press in a frame starts the video in the shadow root that moved there with it",
+            ),
+            (
+                true,
                 "#hurried",
                 waits,
                 "on a blocked site a press the page used up before it reached a closed shadow root doesn't start a video",
@@ -770,7 +799,11 @@ new MutationObserver(resume).observe(document.body, { attributeFilter: ["data-re
                 }
             }
             page::close(&tab);
-            run.check(check, loaded && told == expected && !leaked);
+            let as_expected = told
+                .iter()
+                .zip(expected)
+                .all(|(told, expected)| expected.is_none() || *told == expected);
+            run.check(check, loaded && as_expected && !leaked);
         }
         site_settings::remember_policy("native-test", base, &serde_json::json!({}));
     }

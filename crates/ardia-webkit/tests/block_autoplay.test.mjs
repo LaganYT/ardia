@@ -121,7 +121,7 @@ const page = (navigationApi, ruleFirst = false) => {
   const { heard: hearsInDocument, ask } = askedPlay();
   const video = (src, root) => {
     const heardOnPlayer = {};
-    const m = Object.assign(new HTMLMediaElement(), target(heardOnPlayer), { currentSrc: src, paused: true, home: root });
+    const m = Object.assign(new HTMLMediaElement(), target(heardOnPlayer), { currentSrc: src, paused: true, home: root, ownerDocument: document });
     const hears = root ? (event) => [m.home?.heardInRoot, heardOnPlayer].forEach((heardHere) => heardHere?.[event.type]?.forEach((run) => run(event))) : hearsInDocument;
     m.pause = () => {
       if (m.paused) return;
@@ -154,11 +154,15 @@ const page = (navigationApi, ruleFirst = false) => {
     goAround: (url) => (location.href = url),
     wait: (ms) => (time += ms),
     press: (href, type = "pointerdown", key) => emit(type, { key, composedPath: () => (href ? [{}, new HTMLAnchorElement(href)] : [{}]) }),
+    pressInFrame: (root) => {
+      const event = { type: "pointerdown", isTrusted: true, composedPath: () => [{}, root] };
+      root.heardInRoot.pointerdown.forEach((run) => run(event));
+    },
     pressInClosedRoot: (root, href, onTheWay = () => {}) => {
       let path = [{}];
       const event = { type: "pointerdown", isTrusted: true, composedPath: () => path };
       heard.pointerdown.forEach((run) => run(event));
-      onTheWay();
+      onTheWay(event);
       path = [href ? new HTMLAnchorElement(href) : {}, root];
       root.heardInRoot.pointerdown.forEach((run) => run(event));
     },
@@ -390,6 +394,55 @@ for (const navigationApi of [true, false]) {
     }
   });
 
+  test(`a page sending a click on again can't turn Ardia's own Play into a link (${kind})`, () => {
+    for (const again of [{ isTrusted: false }, { isTrusted: true }]) {
+      const p = page(navigationApi);
+      p.pressInClosedRoot(p.shadowRoot(), at(1), (event) => {
+        p.askFromArdia();
+        Object.assign(event, again);
+      });
+      p.push(at(1));
+      assert.equal(p.video("a").play(), true);
+    }
+    const p = page(navigationApi);
+    p.pressInClosedRoot(p.shadowRoot(), at(1), (event) => (event.isTrusted = false));
+    p.push(at(1));
+    assert.equal(p.video("a").play(), true, "only a real click says it was a link");
+  });
+
+  test(`a video that moved into a frame is left to the frame, and waits again once it is back (${kind})`, () => {
+    for (const inRoot of [true, false]) {
+      const p = page(navigationApi);
+      const root = p.shadowRoot();
+      const m = p.video("a", inRoot ? root : undefined);
+      p.press();
+      assert.equal(m.play(), true);
+      m.ownerDocument = {};
+      m.pause();
+      p.pressInFrame(root);
+      p.push(at(1));
+      p.push(at(2));
+      assert.equal(m.play(), true, "Play in the frame starts it");
+      p.push(at(3));
+      assert.equal(m.paused, false);
+      m.pause();
+      m.ownerDocument = p.document;
+      assert.equal(m.play(), false);
+    }
+  });
+
+  test(`a press in a shadow root that moved into a frame doesn't count for the page (${kind})`, () => {
+    const p = page(navigationApi);
+    const root = p.shadowRoot();
+    p.pressInFrame(root);
+    assert.equal(p.video("a").play(), false);
+    p.press();
+    p.push(at(1));
+    p.push(at(2));
+    p.pressInFrame(root);
+    assert.equal(p.video("b").play(), false);
+  });
+
   test(`a chosen player that gets its next video outside its shadow root waits when it comes back (${kind})`, () => {
     const p = page(navigationApi);
     const root = p.shadowRoot();
@@ -498,6 +551,7 @@ const moves = (state) => {
 const STEPS = {
   press: (p, state) => (p.pressing(), Object.assign(state, { asked: true, link: false, moved: false, pressed: 0, choice: null })),
   link: (p, state) => (p.pressing(`${HOME}other`), Object.assign(state, { asked: true, link: true, moved: false, pressed: 0, choice: null })),
+  "press in a frame": (p) => p.pressInFrame(p.root),
   "press used up on its way to the root": (p, state) => {
     p.pressInClosedRoot(p.root, null, () => [0, 1].forEach(() => p.push(at(p.count()))));
     Object.assign(state, { asked: true, link: false, moved: false, pressed: 0, choice: null });

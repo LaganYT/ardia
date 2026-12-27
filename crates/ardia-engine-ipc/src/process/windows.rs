@@ -11,6 +11,8 @@ use windows_sys::Win32::System::JobObjects::{
 
 use super::EngineChannel;
 
+#[path = "windows/handles.rs"]
+pub mod handles;
 #[path = "windows/pipes.rs"]
 mod pipes;
 

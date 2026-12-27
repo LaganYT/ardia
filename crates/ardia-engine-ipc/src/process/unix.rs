@@ -8,6 +8,9 @@ use ardia_platform::process::{end_with_the_parent, spawn_ending_with_this_proces
 
 use super::{COMMAND_BUFFER_BYTES, EngineChannel};
 
+#[path = "unix/handles.rs"]
+pub mod handles;
+
 pub(super) struct Tree;
 
 pub(super) fn spawn(mut command: Command) -> io::Result<(Child, Tree, EngineChannel)> {

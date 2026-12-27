@@ -6,6 +6,7 @@ pub mod epoch;
 pub mod frame;
 mod health;
 pub mod host;
+pub mod hotswap;
 pub mod message;
 pub mod process;
 pub mod supervisor;

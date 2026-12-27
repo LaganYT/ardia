@@ -1,6 +1,7 @@
 # Out-of-process engine: `ardia-shell` and `ardia-engine` as two processes
 
-Status: RFC, phase 1 landed (`crates/ardia-engine-ipc`). Issue: #12430. Ardia 2.0 points #1, #2, #30, #31.
+Status: RFC, phase 1 landed (`crates/ardia-engine-ipc`), phase 2 in progress (the engine serves a shell with
+`--ardia-out-of-process-engine`; the shell side is not wired yet). Issue: #12430. Ardia 2.0 points #1, #2, #30, #31.
 
 ## Why
 
@@ -70,6 +71,24 @@ Phase 1 ships the transport in `crates/ardia-engine-ipc`:
 | macOS, Linux | `socketpair(AF_UNIX, SOCK_STREAM)`; the child's end becomes its stdin only, and the engine reads and writes that one socket (`engine_side_channel`). Its stdout and stderr stay free for logs | Private by construction (no path, no listener, nothing another process can connect to). Anything the engine or a library prints to stdout can't corrupt the stream. Later carries file descriptors with `SCM_RIGHTS` for DMA-BUF planes and shared memory. |
 | Windows | Two one-way named pipes per launch, `\\.\pipe\ardia-engine-<random>-commands` and `-events` (`process/windows/pipes.rs`); the engine finds the name in `ARDIA_ENGINE_PIPE`. Its stdout stays free for logs | The name is random and refused if it already exists, only the current user can open it, remote clients are rejected, and the shell reads and writes nothing until the connected process is the engine it started. It disconnects anything else that opens a pipe first, and the engine retries a busy pipe for up to 2 seconds. The writer thread starts by flushing, which is what makes the shell accept on the command pipe before it has anything to send. Two pipes, because reads and writes on one synchronous pipe handle wait for each other. |
 
+Handles travel through `process::handles`:
+
+- **macOS, Linux** (`process/unix/handles.rs`): `send_with_handles` and `receive_with_handles` carry one to four file
+  descriptors (a DMA-BUF has at most four planes) with `SCM_RIGHTS`, beside at least one byte. The receiver makes room
+  for more than the kernel sends at once, so a message with too many is refused and every descriptor in it is closed.
+  A plain `read` on the socket silently drops descriptors, so phase 3B reads the channel with `receive_with_handles`.
+  macOS has no `MSG_CMSG_CLOEXEC`: a child the shell starts between the receive and the `fcntl` inherits the
+  descriptor, so phase 3B must not start processes while it receives there.
+- **Which frame a descriptor belongs to** (macOS, Linux, a rule for phase 3B): never the bytes it arrived with. The
+  socket is a stream, so one receive can return the end of a frame without descriptors together with the descriptors of
+  the next one. Each frame that carries descriptors must state how many, and the sender attaches them in frame order.
+  The receiver keeps one first-in, first-out queue per channel, and a complete frame takes its stated number from the
+  front. The channel and every queued descriptor are closed when a frame states more than four, when its descriptors
+  haven't arrived by its last byte, or when more than four are left once every complete frame has taken its own. The
+  limit in `receive_with_handles` is per receive call and doesn't replace this. No frame states a count today.
+- **Windows** (`process/windows/handles.rs`): the shell does both directions with `DuplicateHandle`, so the engine
+  needs no rights to the shell's process. `take_from_engine` closes the engine's copy and refuses pseudo-handles.
+
 Framing (`frame.rs`) is length-prefixed binary, little-endian:
 
 | Offset | Size | Field |
@@ -101,8 +120,25 @@ codec against it. A new message adds its row there first.
 
 `ac_ipc_router.{h,cc}` turns those messages into calls on a host. It carries a command out before it acknowledges it, so
 nothing the engine sends after a `Close` is acknowledged comes from the closed tab. A command it can read but not carry
-out (an address Chromium won't load, a size over 16384 pixels, a scale outside 0.25 to 16) is still acknowledged,
-and the router tells its host it was refused. `Resize` is in pixels, and the page is laid out at that size divided by the scale.
+out (an address Chromium won't load, a size over 16384 pixels, a scale outside 0.25 to 16) is still acknowledged, and
+the host logs it. `Resize` is in pixels, and the page is laid out at that size divided by the scale.
+
+`ac_ipc_host.{h,cc}` is that host, started with `--ardia-out-of-process-engine` from each platform's own entry point after
+Chromium's browser has started and instead of loading the app. The shell also passes `--user-data-dir`; on Linux the
+engine keeps its own locks in that folder, never in the app's. One frame is read at a time and handled on Chromium's UI thread, heartbeats included, so a hung UI thread stops answering and the
+supervisor sees it, and unread commands wait in the socket. On macOS and Linux the engine takes the socket off stdin
+in `BasicStartupComplete`, before Chromium starts its first child, and leaves `/dev/null` there: a child that kept the
+socket could read other tabs' addresses. The engine's own copy is close-on-exec. A tab exists from its first `Navigate`
+or `Resize` until its `Close`. It is a bare hidden `WebContents`: it refuses downloads, new windows and links to other apps, and has none of
+Chrome's tab helpers yet, so extensions, passwords and permission prompts don't work in it. An address over the frame cap
+is logged and not reported. `Shutdown`, a closed channel, a broken frame, a failed write, a missing epoch or more than
+4 MiB of replies the shell hasn't read quits the engine.
+`engine/ardiacore-linux/tests/out_of_process_engine.py` drives a built engine through all of this in Engine CI.
+
+Whoever starts this engine can navigate its profile and read every committed address, which can hold a sign-in code. So
+macOS and Windows strip the switch on a real profile, as they do `--remote-debugging-pipe`, and the process starts as the
+ordinary app; only a scratch or mock-keychain profile serves a shell. Before the shell uses this on real profiles, the
+engine must check that the process that started it is Ardia. Linux has no such gate for any switch.
 
 The command set grows by appending kinds. An unknown kind is refused and logged, never guessed at, so an older shell
 and a newer engine (or the reverse) fail loudly at the frame, not deep in a handler.
@@ -172,7 +208,7 @@ it without bound), and submitting `Close { tab }` forgets that tab's frame.
 | OS | Variant | Engine side | Shell side |
 |---|---|---|---|
 | macOS | `MacOsCaContext { context_id, width, height, scale_bits }` | `CAContext contextWithCGSConnection:` around the page's root `CALayer` (the same remote-layer path Chromium's GPU process uses for its browser window) | a `CALayerHost` with `contextId` inside the tab's `NSView`, owned by GPUI's native view layer |
-| Windows | `WindowsDxgiHandle { shared_handle, adapter_luid, width, height, scale_bits }` | `IDXGIResource1::CreateSharedHandle` on the page's swap-chain back buffer, duplicated into the shell | `ID3D11Device1::OpenSharedResource1` on the adapter that matches `adapter_luid`, drawn as a GPUI texture or a DirectComposition visual |
+| Windows | `WindowsDxgiHandle { shared_handle, adapter_luid, width, height, scale_bits }` | `DCompositionCreateSurfaceHandle`, with the page's swap chain made on it by `CreateSwapChainForCompositionSurfaceHandle`, duplicated into the shell | `IDCompositionDevice::CreateSurfaceFromHandle` as the content of a DirectComposition visual |
 | Linux | `LinuxDmaBuf { fourcc, modifier, width, height, stride, offset, scale_bits }`; the fd travels with `SCM_RIGHTS` | Viz exports the page's `GpuMemoryBuffer` as a dmabuf | Wayland: `zwp_linux_dmabuf_v1` buffer on a `wl_subsurface`; X11: `EGL_EXT_image_dma_buf_import` into GPUI's wgpu device |
 
 `scale_bits` is an `f32`'s bits so the descriptor stays `Eq` and byte-exact on the wire. A surface frame carries
@@ -186,7 +222,7 @@ drives that host. It repeats the epoch and sequence fence at the compositor, det
 advances, and stays empty for good once closed. A surface the host refuses leaves the one on screen in place.
 `every_four_step_sequence_shows_only_the_newest_surface_of_the_newest_generation` walks every four-step sequence of
 frames, epoch advances and closes against a reference model. A platform without a host answers with an error (#17722
-lists what is left).
+lists what is left). `crates/ardia-app/src/external_surface.rs` turns a fenced `SurfaceFrame` into GPUI's type.
 
 Two parts of this API are `unsafe`. A host vouches that `native_view` is a live view its platform can attach, in no other
 hierarchy, for as long as the host lives. A caller of `present` or `show` keeps the frame's file descriptor or handle open
@@ -201,6 +237,11 @@ hosting makes a subsurface. It binds `zwp_linux_dmabuf_v1` only when the first s
 layout are checked first, since the compositor may end the whole connection over a bad one, and the import uses `create`
 instead of `create_immed`, so a failed import is an event. An import that finishes after its engine was replaced is
 destroyed, and a replaced buffer is destroyed once the compositor releases it.
+
+On Windows the host is `gpui_windows/src/external_surface.rs`: a child window with its own DirectComposition device, so it
+never touches the renderer's. The handle has to be a composition surface. A shared texture (`CreateSharedHandle` and
+`OpenSharedResource1`) can't be a visual's content, so showing one would mean copying it into a swap chain every frame.
+The system compositor picks the adapter, so `adapter_luid` is not needed to show it.
 
 ## Supervision
 

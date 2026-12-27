@@ -4249,6 +4249,17 @@
       "detected": false
     },
     {
+      "id": "engine-process:passed-handles",
+      "source": "engine-process",
+      "guard": "One receive call accepts at most four file descriptors. The receive buffer has room for more than the kernel passes at once, so a larger batch is refused and every descriptor in it is closed; accepted ones are close-on-exec. The limit is per receive call, not per frame: nothing reads frames with descriptors yet, and phase 3B adds the per-frame limit. On Windows the shell duplicates the handle out of the engine's process itself, refuses zero, pseudo-handles and values no process can own, and closes the engine's copy.",
+      "checks": [
+        "crates/ardia-engine-ipc/src/process/unix/handles.rs#every_handle_count_and_buffer_size_ends_with_one_owner_each_or_none",
+        "crates/ardia-engine-ipc/src/process/windows/handles.rs#a_pseudo_handle_from_the_engine_is_never_duplicated",
+        "crates/ardia-engine-ipc/tests/windows_handles.rs#every_five_step_sequence_takes_each_given_handle_exactly_once"
+      ],
+      "detected": false
+    },
+    {
       "id": "rust-sync-adapter:ardia-sync/src/adapters/boosts.rs#BoostsAdapter",
       "source": "sync",
       "guard": "Boost records decoded with valid_boost before use: every field's type, a boostable domain, a size from the allowed list and CSS and JS of at most 1 MiB, or the record is left alone; a tombstone removes only the Boost it names",

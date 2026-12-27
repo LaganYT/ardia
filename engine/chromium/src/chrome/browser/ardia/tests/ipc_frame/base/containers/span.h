@@ -26,4 +26,8 @@ inline span<uint8_t> as_writable_byte_span(std::string& text) {
   return span<uint8_t>(reinterpret_cast<uint8_t*>(text.data()), text.size());
 }
 
+inline span<const uint8_t> as_byte_span(const std::string& text) {
+  return span<const uint8_t>(reinterpret_cast<const uint8_t*>(text.data()), text.size());
+}
+
 }

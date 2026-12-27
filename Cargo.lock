@@ -271,6 +271,7 @@ dependencies = [
  "ardia-crypto",
  "ardia-dev-dylib",
  "ardia-engine",
+ "ardia-engine-ipc",
  "ardia-fs",
  "ardia-import-core",
  "ardia-import-readers",

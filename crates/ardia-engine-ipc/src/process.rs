@@ -14,7 +14,7 @@ use crate::epoch::EngineEpoch;
 #[cfg_attr(windows, path = "process/windows.rs")]
 mod platform;
 
-pub use platform::engine_side_channel;
+pub use platform::{engine_side_channel, handles};
 
 pub const EPOCH_ENV: &str = "ARDIA_ENGINE_EPOCH";
 pub const COMMAND_BUFFER_BYTES: usize = 16 * 1024;

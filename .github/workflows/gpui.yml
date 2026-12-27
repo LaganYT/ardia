@@ -1557,7 +1557,7 @@ jobs:
         if: steps.cache-prep.outputs.xwin_warm != 'true' && steps.xwin-cache.outputs.cache-hit == 'true'
         run: cp -a "$RUNNER_TEMP/cargo-xwin/." "$XWIN_CACHE_DIR/"
       - if: steps.cache-prep.outputs.cargo_xwin_warm != 'true'
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037
         with:
           tool: cargo-xwin@0.23.1
       - name: Persist cargo-xwin binary in sticky disk

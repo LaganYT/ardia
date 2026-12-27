@@ -1285,6 +1285,10 @@ impl PlatformWindow for WindowsWindow {
         self.native_views.attach(&self.0, id, view)
     }
 
+    fn new_external_surface(&self) -> Result<Rc<dyn PlatformExternalSurface>> {
+        Ok(Rc::new(crate::external_surface::CompositionHost::new()?))
+    }
+
     fn set_focused_native_view(&self, id: Option<NativeViewId>) {
         self.native_views.set_focused(self.hwnd, id);
     }

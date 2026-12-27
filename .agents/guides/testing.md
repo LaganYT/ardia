@@ -404,10 +404,13 @@ which shard depends on the number of shards. Fixtures that waited for `land` hav
 
 `rust.yml` follows them through `scripts/ci/rust-reuse.mjs`. Its jobs pass nothing to each other, so each is kept or run again
 on its own. The scope is what the path filter answered: without an answer, everything runs. The labels aren't part of it,
-because they only decide whether the BoringSSL and Mac jobs start, not what those do (`rust-reuse.test.mjs` checks both). A
-pull request runs the default branch's copy of the scripts, so changing them there can't skip its own jobs.
+because they only decide whether the BoringSSL and Mac jobs start, not what those do (`rust-reuse.test.mjs` checks both).
 
 The query, the scope notice and the fallback these scripts share with `windows-reuse.mjs` and `linux-reuse.mjs` are in `scripts/ci/check-reuse.mjs`.
+In all six workflows a pull request runs the default branch's copy of these scripts, so changing them there can't skip its own
+jobs, and a change to them takes effect once it is on main. A job that also needs the pull request's files checks the scripts
+out into `default-branch/`, after it has planned. Each script names its workflow file in `workflowPath`: if a run with the same
+workflow name comes from another file, nothing is reused. `workflow-contracts.test.mjs` checks both for every reuse script.
 
 A push to main that touches `gpui.yml`'s paths tests everything that changed since main's last green `gpui.yml` run. A
 newer push can replace a run that is still waiting; the next one covers its changes too. Without a green run to compare

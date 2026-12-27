@@ -3424,7 +3424,7 @@ function sparseSelections(jobId, job) {
   let rules = null;
   let cone = true;
   for (const step of job.steps ?? []) {
-    if (step.uses?.startsWith("actions/checkout@") && step.with?.["sparse-checkout"]) {
+    if (step.uses?.startsWith("actions/checkout@") && step.with?.["sparse-checkout"] && !step.with.path) {
       rules = step.with["sparse-checkout"];
       cone = step.with["sparse-checkout-cone-mode"] !== false;
     }

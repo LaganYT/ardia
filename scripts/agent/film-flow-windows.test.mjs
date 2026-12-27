@@ -56,7 +56,7 @@ test("a step the recorder could only half do is refused", () => {
 test("cleaning up lets go of the keys first, and a recorder that already ended can't stop it", () => {
   const cleanup = recorder.slice(recorder.lastIndexOf("} finally {"));
   assert.match(cleanup, /^\} finally \{\n  try \{ \[FilmInput\]::LetGo\(\) \} catch/);
-  assert.match(cleanup, /StandardInput\.Close\(\);[^\n]*\n  \} catch \{/);
+  assert.match(cleanup, /if \(\$recorder\) \{ Rest 800; Stop-Recorder \}\n    Join-Parts\n  \} catch \{/);
   assert.match(cleanup, /Remove-Item -LiteralPath \$dataDir -Recurse/);
 });
 
@@ -134,7 +134,7 @@ test("a scenario that films the Settings window is refused, since the recorder c
 });
 
 test("the film's start is the time ffmpeg wrote down, not the time its file was finished", () => {
-  assert.match(recorder, /"FFREPORT"\] = "file=\$Side-ffmpeg\.log:level=32"/);
+  assert.match(recorder, /"FFREPORT"\] = "file=\$name-ffmpeg\.log:level=32"/);
   assert.match(adapter, /recordingStartMs\(readFileSync\(report, "utf8"\)\)/);
   assert.doesNotMatch(adapter, /mtimeMs/);
 });

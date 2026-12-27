@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -26,7 +27,7 @@ const scratch = (t) => {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   return root;
 };
-const TRUSTED = "trusted engine-dev-win-x64 extension.tar.gz";
+const TRUSTED = "trusted engine-dev-win-x64 extension.tar.gz film-windows/long/";
 const windows = process.platform === "win32";
 const MANIFEST = JSON.stringify({ manifest_version: 3, name: "Probe", version: "1.0" });
 const parse = (scenario) => {
@@ -102,7 +103,8 @@ os.environ.update({f"GIT_{who}_{what}": "t@example.com" for who in ("AUTHOR", "C
 loader = importlib.machinery.SourceFileLoader("film", "scripts/agent/film-windows")
 film = importlib.util.module_from_spec(importlib.util.spec_from_loader("film", loader))
 loader.exec_module(film)
-print(film.scratch_commit("wait 1\\n", {"before": {}, "after": {"engine": {}} if "engine" in sys.argv else {}}, b"" if "engine" in sys.argv else b"\\x1f\\x8b\\r\\n\\x00\\xff"))
+engine, long = "engine" in sys.argv, "long" in sys.argv
+print(film.scratch_commit("wait 1\\n", {"before": {}, "after": {"engine": {}} if engine else {}}, b"" if engine or long else b"\\x1f\\x8b\\r\\n\\x00\\xff", 120 if long else None))
 `, ...asked], clone);
   git(root, "init", "-q", "--bare", "-b", "main", origin);
   git(root, "init", "-q", "-b", "main", clone);
@@ -119,6 +121,7 @@ print(film.scratch_commit("wait 1\\n", {"before": {}, "after": {"engine": {}} if
   git(clone, "push", "-q", "origin", "main");
   assert.match(commit().stderr, /can't take another extension yet.*nothing was pushed/);
   assert.match(commit("engine").stderr, /can't take another engine yet.*nothing was pushed/);
+  assert.match(commit("long").stderr, /can't take a long film yet.*nothing was pushed/);
   write(TRUSTED);
   git(clone, "add", ".");
   git(clone, "commit", "-qm", "main");
@@ -133,6 +136,142 @@ print(film.scratch_commit("wait 1\\n", {"before": {}, "after": {"engine": {}} if
   assert.equal(git(clone, "show", `${filmed}:film-windows/scenario.txt`), "wait 1");
   assert.equal(spawnSync("git", ["show", `${filmed}:film-windows/extension.tar.gz`], { cwd: clone }).stdout.toString("hex"), "1f8b0d0a00ff", "the extension arrives byte for byte");
   assert.equal(git(clone, "rev-parse", `${filmed}^`), git(clone, "rev-parse", "main"));
+  const minutesOf = (made) => JSON.parse(git(clone, "show", `${made}:film-windows/plan.json`)).minutes;
+  assert.deepEqual([minutesOf(filmed), minutesOf(commit("long").stdout.trim())], [undefined, 120]);
+});
+
+const noPwsh = spawnSync("pwsh", ["-v"]).error && "needs pwsh";
+const film = (t, scenario, ...flags) => {
+  const file = join(scratch(t), "scenario.txt");
+  writeFileSync(file, scenario);
+  return python(`
+sys.argv[1:] = [*sys.argv[2:], "--scenario", sys.argv[1], "--out", "film.mp4", "--dry-run"]
+film.out = lambda *command, **options: "a" * 40
+film.pick = lambda after, before: ({"run": 1, "sha": "b" * 40}, {"run": 2, "sha": "a" * 40})
+film.main()
+`, file, ...flags);
+};
+
+test("a scenario waits longer than 3 minutes only with --minutes, and never longer than that allows", (t) => {
+  assert.equal(film(t, "wait 100\nwait 80\n").status, 0);
+  assert.match(film(t, "wait 100\nwait 81\n").stderr, /waits 181 s; keep it under 180 s, or allow more with --minutes \(at most 180\)/);
+  const long = film(t, "wait 7000\nshot slept\nwait 200\n", "--minutes", "120");
+  assert.equal(long.status, 0, long.stderr);
+  assert.match(long.stdout, /; waits up to 120 minutes$/m);
+  assert.match(film(t, "wait 7201\n", "--minutes", "120").stderr, /waits 7201 s; keep it under 7200 s/);
+  for (const minutes of ["-5", "0", "3", "181", "100000"]) assert.match(film(t, "wait 1\n", `--minutes=${minutes}`).stderr, new RegExp(`takes at most 180, not ${minutes}`), minutes);
+  for (const minutes of ["2h", "1.5", ""]) assert.match(film(t, "wait 1\n", `--minutes=${minutes}`).stderr, /invalid int value/, minutes);
+  assert.equal(film(t, "wait 61\n".repeat(16), "--minutes", "60").status, 0);
+  assert.match(film(t, "wait 61\n".repeat(17), "--minutes", "60").stderr, /the video would show 187 s of waits/);
+  assert.match(film(t, "wait 60\n".repeat(4), "--minutes", "60").stderr, /the video would show 240 s of waits/);
+});
+
+test("the workflow stops a normal film after 25 minutes and a long one soon after its own limit", { skip: noPwsh }, (t) => {
+  const step = workflow.match(/ {6}- name: How long it may take\n[^]*?\n {8}run: \|\n((?: {10}.*\n)+)/)[1].replace(/^ {10}/gm, "");
+  const [short, long, refused] = ["film-windows/abc", "film-windows/long/abc", "refused"];
+  const cases = [
+    [short, { before: {} }, "film=25 long=false"],
+    [long, { minutes: 120 }, "film=132 long=true"],
+    [long, { minutes: 180 }, "film=192 long=true"],
+    ...[0, 3, 181, 100000, "120", 5.5, [5]].map((minutes) => [long, { minutes }, refused]),
+    [long, {}, refused],
+    [short, { minutes: 120 }, refused],
+  ];
+  const dir = scratch(t);
+  mkdirSync(join(dir, "film-windows"));
+  writeFileSync(join(dir, "cases.json"), JSON.stringify(cases.map(([ref, plan]) => ({ ref, plan: JSON.stringify(plan) }))));
+  const done = spawnSync("pwsh", ["-NoProfile", "-Command", `
+$ErrorActionPreference = "Stop"
+foreach ($case in Get-Content -Raw cases.json | ConvertFrom-Json) {
+  Set-Content film-windows/plan.json $case.plan; Set-Content output "" -NoNewline
+  $env:GITHUB_REF_NAME = $case.ref; $env:GITHUB_OUTPUT = "output"
+  try { & { ${step} }; Write-Output ((Get-Content output) -join " ") } catch { Write-Output "refused" }
+}`], { cwd: dir, encoding: "utf8" });
+  assert.equal(done.status, 0, done.stderr);
+  assert.deepEqual(done.stdout.trim().split(/\r?\n/).map((said, at) => [...cases[at].slice(0, 2), said]), cases);
+});
+
+test("the film workflow's job and film step have those limits, whatever branch starts it", () => {
+  assert.match(workflow, /^    timeout-minutes: \$\{\{ startsWith\(github\.ref_name, 'film-windows\/long\/'\) && 215 \|\| 25 \}\}$/m);
+  assert.match(workflow, /^      - name: Film\n        timeout-minutes: \$\{\{ fromJSON\(steps\.limit\.outputs\.film\) \}\}$/m);
+});
+
+const waiting = (seconds, { cut = true, closesAfter = 1e9 } = {}) => {
+  const made = driver.slice(driver.indexOf("function Wait-Step"), driver.indexOf("$recorder = $null\n$parts"));
+  const done = spawnSync("pwsh", ["-NoProfile", "-Command", `
+$ErrorActionPreference = "Stop"
+$CutLongWaits = $${cut}; $script:now = [datetime]"2026-01-01"; $first = $script:now; $script:filmed = 0; $script:filming = $true
+$script:proc = [pscustomobject]@{ HasExited = $false }
+function Get-Date { $script:now }
+function Rest([int]$ms) { $script:now = $script:now.AddMilliseconds($ms); if ($script:filming) { $script:filmed += $ms }; if (($script:now - $first).TotalSeconds -ge ${closesAfter}) { $script:proc.HasExited = $true } }
+function Say([string]$text) { Rest 50; Write-Output $text }
+function State { "Ardia closed by itself" }
+function Stop-Recorder { $script:filming = $false }
+function Start-Recorder { $script:filming = $true; Rest 1500 }
+${made}
+try { Wait-Step ${seconds} } catch { Write-Output "threw: $_" }
+Write-Output "took $([int]($script:now - $first).TotalSeconds) filmed $($script:filmed) ms, filming $($script:filming)"
+`], { encoding: "utf8" });
+  assert.equal(done.status, 0, done.stderr);
+  return done.stdout.trim().split(/\r?\n/);
+};
+
+test("a long wait takes its full time, shows only its ends, and stops when Ardia closes", { skip: noPwsh }, () => {
+  assert.deepEqual(waiting(7200), ["waiting 2:00:00, left out here up to its last 5 seconds", "the last 5 seconds of 2:00:00", "took 7200 filmed 9900 ms, filming True"]);
+  const counted = Number(python("print(film.KEPT_OF_A_CUT_WAIT)").stdout) * 1000;
+  assert.ok(counted >= 9900 + 1000, "the script counts a second more than a cut wait shows, for the time a recorder takes to start and stop");
+  assert.deepEqual(waiting(60), ["took 60 filmed 60000 ms, filming True"], "a short wait is filmed whole");
+  assert.deepEqual(waiting(170, { cut: false }), ["took 170 filmed 170000 ms, filming True"], "so is every wait of a normal film");
+  assert.deepEqual(waiting(7200, { closesAfter: 600 }).slice(1), ["threw: Ardia closed by itself during a wait of 2:00:00", "took 601 filmed 4950 ms, filming False"]);
+});
+
+const watching = (answers, minutes = 0) => python(`
+answers = json.loads(sys.argv[1])
+clock = [0]
+film.time.time = lambda: clock[0]
+def pause(seconds):
+    clock[0] += seconds
+film.time.sleep = pause
+def api(path):
+    answer = answers.pop(0) if len(answers) > 1 else answers[0]
+    if answer == "down":
+        film.fail("GitHub is down")
+    if answer == "stop":
+        sys.exit("told to stop")
+    return {"workflow_runs": [{"id": 9, "status": answer, "html_url": "URL"}] if answer else []}
+film.api = api
+def out(*command, **options):
+    if command[1] == "ls-remote":
+        return "" if "never pushed" in answers else "commit"
+    print("ran", *command)
+film.out = out
+try:
+    print(film.wait_for("b", ${minutes})["status"], clock[0])
+except BaseException as problem:
+    print(problem, clock[0])
+    film.cancel("b")
+`, JSON.stringify(answers));
+
+test("the script waits for a long film, forgives GitHub a short outage and cancels a run it gives up on", () => {
+  assert.equal(watching(["", "in_progress", "completed"]).stdout, "completed 180\n");
+  assert.equal(watching(["in_progress", "down", "down", "completed"], 120).stdout, "completed 1200\n");
+  assert.equal(watching(["in_progress"]).stdout, "film-windows: the film run on b didn't finish in 30 minutes 1800\nran gh run cancel 9 -R ardia-browser/ardia\n");
+  assert.equal(watching(["in_progress"], 120).stdout, "film-windows: the film run on b didn't finish in 160 minutes 9600\nran gh run cancel 9 -R ardia-browser/ardia\n");
+  const down = watching(["down"]);
+  assert.equal(down.stdout, "film-windows: GitHub is down 300\n");
+  assert.match(down.stderr, /the run on b may still be going, so cancel it by hand \(film-windows: GitHub is down\)/);
+});
+
+test("a stop reaches the run at any moment: while GitHub is asked, and before it lists the run", () => {
+  const cancelled = "ran gh run cancel 9 -R ardia-browser/ardia\n";
+  assert.equal(watching(["in_progress", "stop", "in_progress"], 120).stdout, `told to stop 600\n${cancelled}`);
+  const early = watching(["stop", "", "down", "", "queued"]);
+  assert.equal(early.stdout, `told to stop 60\n${cancelled}`);
+  assert.doesNotMatch(early.stderr, /by hand/);
+  assert.match(watching(["stop", ""]).stderr, /may still be going, so cancel it by hand \(GitHub lists no run for it\)/);
+  assert.deepEqual([watching(["stop", "never pushed"]).stdout, watching(["stop", "never pushed"]).stderr], ["told to stop 60\n", ""], "nothing runs when the push itself failed");
+  const source = readFileSync(script, "utf8");
+  assert.match(source, /        try:\n            out\("git", "push", "origin", f"\{commit\}:refs\/heads\/\{branch\}"\)\n            run = wait_for\(/);
 });
 
 test("help names every step", () => {
@@ -266,7 +405,7 @@ test("the files that become public are named before anything is pushed", () => {
 });
 
 test("the film starts only after the running Ardia showed the engine and the extension it was given", () => {
-  const order = ["if ($EngineHash) { Confirm-Engine }", "if ($Extension) { Confirm-Extension }", '"ffmpeg", "'].map((part) => driver.indexOf(part));
+  const order = ["if ($EngineHash) { Confirm-Engine }", "if ($Extension) { Confirm-Extension }", "  Start-Recorder\n  Next-Step"].map((part) => driver.indexOf(part));
   assert.ok(order[0] > 0 && order[0] < order[1] && order[1] < order[2], order.join());
   const engine = driver.slice(driver.indexOf("function Confirm-Engine"), driver.indexOf("function Get-UnpackedId"));
   assert.match(engine, /\$script:proc\.Modules/, "it asks the running process, not the folder");
@@ -282,4 +421,45 @@ test("the driver works out an extension's id from its key as Chromium does", { s
   const made = driver.slice(driver.indexOf("function Get-UnpackedId"), driver.indexOf("function Confirm-Extension"));
   const done = spawnSync("pwsh", ["-NoProfile", "-Command", `${made}; Get-UnpackedId '${settings}'`], { encoding: "utf8" });
   assert.equal(done.stdout.trim(), "bnjeokpoejhioagiokhkhmdogkhbnbki", done.stderr);
+});
+
+test("a Windows film gets the pinned ffmpeg, checked, or the same version from Chocolatey, and stops with any other", { skip: windows && "drives bash stubs" }, (t) => {
+  const step = workflow.match(/ {6}- name: Tools\n[^]*?\n {8}run: \|\n((?: {10}.*\n)+)/);
+  assert.match(step[0], /^ {10}FFMPEG: "\d+\.\d+"\n {10}FFMPEG_SHA256: [0-9a-f]{64}$/m);
+  const run = ({ content = "archive", has = "zstd", offline = false, version = "7.3" } = {}) => {
+    const dir = scratch(t);
+    const chocolatey = join(dir, "chocolatey");
+    mkdirSync(chocolatey);
+    const stub = (name, body) => writeFileSync(join(dir, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+    const makes = (path) => `mkdir -p "$(dirname "${path}")"; printf '#!/bin/bash\\necho "ffmpeg version ${version}-essentials_build"\\n' > "${path}"; chmod +x "${path}"`;
+    stub("curl", offline ? "exit 6" : `while [ "$1" != -o ]; do shift; done; printf %s "${content}" > "$2"; echo "curl $3" >> "${dir}/log"`);
+    stub("sha256sum", 'exec shasum -a 256 "$@"');
+    stub("7z", `echo "7z $*" >> "${dir}/log"; for one in "$@"; do case "$one" in -o*) to="\${one#-o}" ;; esac; done; ${makes("${to:-.}/ffmpeg.exe")}`);
+    stub("cygpath", 'echo "$2"');
+    stub("choco", `echo "choco $*" >> "${dir}/log"; ${makes(join(chocolatey, "ffmpeg.exe"))}`);
+    for (const name of has.split(" ").filter(Boolean)) stub(name, "echo another version");
+    for (const name of ["bash", "cat", "chmod", "dirname", "grep", "mkdir", "perl", "shasum"]) symlinkSync(spawnSync("bash", ["-c", `type -P ${name}`], { encoding: "utf8" }).stdout.trim(), join(dir, name));
+    for (const name of ["log", "path"]) writeFileSync(join(dir, name), "");
+    const ran = spawnSync("/bin/bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step[1].replace(/^ {10}/gm, "").replace("/c/ProgramData/chocolatey/bin", chocolatey)], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { PATH: dir, RUNNER_TEMP: dir, GITHUB_PATH: join(dir, "path"), FFMPEG: "7.3", FFMPEG_SHA256: createHash("sha256").update("archive").digest("hex") },
+    });
+    const lines = (name) => readFileSync(join(dir, name), "utf8").trim().split("\n").filter(Boolean).map((line) => line.replace(realpathSync(dir), "TEMP").replace(dir, "TEMP"));
+    return { ok: ran.status === 0, said: ran.stdout + ran.stderr, log: lines("log"), path: lines("path") };
+  };
+  const download = "curl https://github.com/GyanD/codexffmpeg/releases/download/7.3/ffmpeg-7.3-essentials_build.7z";
+  const unpack = "7z e -y -bso0 -otools ffmpeg.7z */bin/ffmpeg.exe";
+  const install = "choco install -y ffmpeg --version 7.3.0 --allow-downgrade --no-progress --limit-output";
+  for (const has of ["zstd", "zstd ffmpeg"]) {
+    const fresh = run({ has });
+    assert.deepEqual([fresh.ok, fresh.log, fresh.path], [true, [download, unpack], ["TEMP/chocolatey", "TEMP/tools"]], `${has}: the runner puts the last folder first, so the pinned one is used: ${fresh.said}`);
+  }
+  const altered = run({ content: "altered" });
+  assert.deepEqual([altered.ok, altered.log, altered.path], [false, [download], ["TEMP/chocolatey"]], "it isn't even unpacked");
+  const offline = run({ offline: true });
+  assert.deepEqual([offline.ok, offline.log, offline.path], [true, [install], ["TEMP/chocolatey"]], offline.said);
+  assert.match(offline.said, /::warning::/);
+  for (const from of [{}, { offline: true }]) assert.equal(run({ ...from, version: "7.31" }).ok, false, "another version stops the film");
+  assert.equal(run({ has: "" }).log[0], "choco install -y zstandard --no-progress --limit-output");
 });

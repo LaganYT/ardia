@@ -47,6 +47,7 @@ on:
       - "crates/ardia-ui/src/sidebar/tab_switcher.rs"
       - "crates/ardia-ui/src/window/browser_window.rs"
       - "crates/ardia-ui/src/window/commands.rs"
+      - "crates/ardia-ui/src/window/mod.rs"
       - "crates/ardia-webkit/src/notification.rs"
       - "packages/ardiacore/ios/page_script.js"
       - "packages/sync/ios/Core/Wordlist.swift"
@@ -105,6 +106,7 @@ on:
       - "spec/engine/build-windows.md"
       - "scripts/windows/engine/series-win"
       - "scripts/windows/engine/series_win.py"
+      - "scripts/windows/engine/src/**"
       - "scripts/windows/engine/patches/**"
       - "infra/feedback/lib/**"
       - "patches/**"
@@ -328,6 +330,7 @@ jobs:
             /crates/ardia-ui/src/sidebar/tab_switcher.rs
             /crates/ardia-ui/src/window/browser_window.rs
             /crates/ardia-ui/src/window/commands.rs
+            /crates/ardia-ui/src/window/mod.rs
             /crates/ardia-webkit/src/notification.rs
             /engine/
             /infra/feedback/lib/

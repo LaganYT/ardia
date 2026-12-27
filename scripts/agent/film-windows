@@ -7,6 +7,7 @@ import pathlib
 import re
 import secrets
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -19,7 +20,7 @@ x64 app that windows.yml already built, with the engine its commit pins, on the 
 and keyboard input. The two recordings come back and are stitched side by side, before on the left, after on the right.
 
   scripts/agent/film-windows --scenario FILE --out VIDEO.mp4 [--before REF] [--after REF]
-                             [--before-engine RUN] [--after-engine RUN] [--extension FOLDER] [--dry-run]
+                             [--before-engine RUN] [--after-engine RUN] [--extension FOLDER] [--minutes N] [--dry-run]
 
 --after is a commit on GitHub whose Windows workflow uploaded windows-x64-bins (default: HEAD). --before defaults to the
 newest main commit at or before the merge base that has one, else the newest on main. A strip along the bottom of the
@@ -37,6 +38,12 @@ holds a known kind of key is refused. That can't catch every secret, so read the
 It needs macOS or Linux, because Python on Windows can't read a folder without following its junctions.
 Before the film starts, each side checks that the running Ardia loaded the chrome.dll of the engine it was given and
 that it lists the extension as on. It stops with the reason when one isn't so.
+
+--minutes lets the scenario wait up to N minutes in all, at most 180, for a change that takes hours. Without it the waits
+may add up to 3 minutes. Such a film leaves out the middle of every wait over a minute: it shows the first and last
+5 seconds, and the strip says how long the wait was. Take a shot or ask the control socket between waits to show what
+happened when. It ends early when Ardia closes during such a wait, and both runners stop soon after the N minutes.
+Stopping this script cancels the film, so start a long one where nothing ends it, such as with nohup.
 
 A scenario is a text file with one step per line:
   setting KEY JSON     set a setting before Ardia starts, such as: setting peekModifier "alt"
@@ -78,15 +85,23 @@ VALUES = {
     "wheel": POINT + r" +(up|down)( +\d+)?", "note": r".+", "state": r".+", "wait": r"\d+(\.\d+)?", "shot": r"[a-z0-9-]+",
 }
 LONGEST_FILM = 180
+MOST_MINUTES = 180
+CUT_ABOVE = 60
+KEPT_OF_A_CUT_WAIT = 11
+LONG_FILMS = "film-windows/long/"
 WORKFLOW = ".github/workflows/film-windows.yml"
 
 
+class Failed(SystemExit):
+    pass
+
+
 def fail(message):
-    sys.exit(f"film-windows: {message}")
+    raise Failed(f"film-windows: {message}")
 
 
-def parse_scenario(text):
-    steps, held = [], 0.0
+def parse_scenario(text, longest=LONGEST_FILM):
+    steps, waits = [], []
     for number, line in enumerate(text.splitlines(), 1):
         if not line.strip():
             continue
@@ -102,12 +117,16 @@ def parse_scenario(text):
                 json.loads(match["json"])
             except ValueError as problem:
                 raise ValueError(f"line {number}: {verb} needs JSON after the name ({problem})") from None
-        held += float(value) if verb == "wait" else 0
+        if verb == "wait":
+            waits.append(float(value))
         steps.append((verb, value))
     if all(verb == "setting" for verb, _ in steps):
         raise ValueError("the scenario has no steps to film")
-    if held > LONGEST_FILM:
-        raise ValueError(f"the scenario waits {held:g} s; keep it under {LONGEST_FILM} s")
+    held, shown = sum(waits), sum(KEPT_OF_A_CUT_WAIT if one > CUT_ABOVE else one for one in waits)
+    if held > longest:
+        raise ValueError(f"the scenario waits {held:g} s; keep it under {longest} s, or allow more with --minutes (at most {MOST_MINUTES})")
+    if longest > LONGEST_FILM and shown > LONGEST_FILM:
+        raise ValueError(f"the video would show {shown:g} s of waits; keep that under {LONGEST_FILM} s, with fewer waits that are longer than {CUT_ABOVE} s")
     return steps
 
 
@@ -239,17 +258,17 @@ def trusted_main():
     return commit
 
 
-def scratch_commit(scenario, plan, extension=None):
+def scratch_commit(scenario, plan, extension=None, minutes=None):
     main_commit = trusted_main()
     workflow = out("git", "show", f"{main_commit}:{WORKFLOW}")
-    for option, asked, handles in (("engine", any("engine" in build for build in plan.values()), ENGINE), ("extension", extension, EXTENSION)):
+    for option, asked, handles in (("another engine", any("engine" in build for build in plan.values()), ENGINE), ("another extension", extension, EXTENSION), ("a long film", minutes, LONG_FILMS)):
         if asked and handles not in workflow:
-            fail(f"main's {WORKFLOW} can't take another {option} yet, so the film would leave it out; nothing was pushed")
+            fail(f"main's {WORKFLOW} can't take {option} yet, so the film would leave it out; nothing was pushed")
     with tempfile.TemporaryDirectory() as folder:
         index = {"GIT_INDEX_FILE": str(pathlib.Path(folder) / "index")}
         env = {**os.environ, **index}
         out("git", "read-tree", main_commit, env=env)
-        files = {"scenario.txt": scenario.encode(), "plan.json": (json.dumps(plan) + "\n").encode()}
+        files = {"scenario.txt": scenario.encode(), "plan.json": (json.dumps({**plan, "minutes": minutes} if minutes else plan) + "\n").encode()}
         if extension:
             files[EXTENSION] = extension
         for name, content in files.items():
@@ -260,14 +279,45 @@ def scratch_commit(scenario, plan, extension=None):
         return out("git", "commit-tree", out("git", "write-tree", env=env), "-p", main_commit, "-m", "Film Windows")
 
 
-def wait_for(branch, seconds=1800):
-    deadline = time.time() + seconds
+def newest_run(branch):
+    runs = api(f"actions/runs?branch={branch}&per_page=1")["workflow_runs"]
+    return runs[0] if runs else None
+
+
+def wait_for(branch, minutes=0):
+    limit, unread = 40 + minutes if minutes else 30, 0
+    deadline = time.time() + limit * 60
     while time.time() < deadline:
-        time.sleep(60)
-        runs = api(f"actions/runs?branch={branch}&per_page=1")["workflow_runs"]
-        if runs and runs[0]["status"] == "completed":
-            return runs[0]
-    fail(f"the film run on {branch} didn't finish in {seconds // 60} minutes")
+        time.sleep(300 if minutes else 60)
+        try:
+            run, unread = newest_run(branch), 0
+        except Failed as problem:
+            unread += 1
+            if unread == 5:
+                raise
+            print(f"{problem}; trying again", file=sys.stderr, flush=True)
+            continue
+        if run and run["status"] == "completed":
+            return run
+    fail(f"the film run on {branch} didn't finish in {limit} minutes")
+
+
+def cancel(branch):
+    problem = "GitHub lists no run for it"
+    for wait in (0, *[5] * 12):
+        time.sleep(wait)
+        try:
+            if not out("git", "ls-remote", "origin", f"refs/heads/{branch}"):
+                return
+            run = newest_run(branch)
+            if run and run["status"] != "completed":
+                out("gh", "run", "cancel", str(run["id"]), "-R", REPO)
+                print(f"film-windows: cancelled {run['html_url']}", file=sys.stderr)
+            if run:
+                return
+        except Failed as failure:
+            problem = failure
+    print(f"film-windows: the run on {branch} may still be going, so cancel it by hand ({problem})", file=sys.stderr)
 
 
 def stitch(folder, target):
@@ -293,11 +343,14 @@ def main():
     parser.add_argument("--before-engine", type=int)
     parser.add_argument("--after-engine", type=int)
     parser.add_argument("--extension", type=pathlib.Path)
+    parser.add_argument("--minutes", type=int)
     parser.add_argument("--dry-run", action="store_true")
     asked = parser.parse_args()
+    if asked.minutes is not None and not LONGEST_FILM / 60 < asked.minutes <= MOST_MINUTES:
+        fail(f"--minutes is for films that wait longer than {LONGEST_FILM // 60} minutes and takes at most {MOST_MINUTES}, not {asked.minutes}")
     scenario = asked.scenario.read_text()
     try:
-        steps = parse_scenario(scenario)
+        steps = parse_scenario(scenario, asked.minutes * 60 if asked.minutes else LONGEST_FILM)
     except ValueError as problem:
         fail(f"{asked.scenario}: {problem}")
     try:
@@ -313,15 +366,21 @@ def main():
         if engine:
             plan[side]["engine"] = engine_of(engine)
     named = (f"{side} {build['sha'][:10]}" + (f" with the engine of {build['engine']['sha'][:10]}" if "engine" in build else "") for side, build in plan.items())
-    print(f"{len(steps)} steps; {', '.join(named)}" + (f"; extension {asked.extension}" if extension else ""), flush=True)
+    print(f"{len(steps)} steps; {', '.join(named)}" + (f"; extension {asked.extension}" if extension else "") + (f"; waits up to {asked.minutes} minutes" if asked.minutes else ""), flush=True)
     if public:
         print(f"on a public branch: {', '.join(public)}", flush=True)
     if asked.dry_run:
         return
-    branch = f"film-windows/{after[:10]}-{secrets.token_hex(3)}"
-    out("git", "push", "origin", f"{scratch_commit(scenario, plan, extension)}:refs/heads/{branch}")
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit("film-windows: stopped"))
+    branch = f"{LONG_FILMS if asked.minutes else 'film-windows/'}{after[:10]}-{secrets.token_hex(3)}"
+    commit = scratch_commit(scenario, plan, extension, asked.minutes)
     try:
-        run = wait_for(branch)
+        try:
+            out("git", "push", "origin", f"{commit}:refs/heads/{branch}")
+            run = wait_for(branch, asked.minutes or 0)
+        except BaseException:
+            cancel(branch)
+            raise
         folder = asked.out.resolve().with_suffix("")
         shutil.rmtree(folder / "film-before", ignore_errors=True)
         shutil.rmtree(folder / "film-after", ignore_errors=True)

@@ -1,6 +1,7 @@
 mod placement;
 mod reload;
 mod service_profile;
+pub(crate) mod swipe_tail;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -260,7 +261,11 @@ pub fn hidden_pages(state: &BrowserState, window: &BrowserWindow, shown: &[TabId
 
 impl AppCoordinator {
     pub(crate) fn reconcile(&self) {
+        let held = self.release_swipe_tail();
         self.reconcile_in(false);
+        if held {
+            self.password_app_profile_shown();
+        }
     }
 
     pub(crate) fn reconcile_showing_windows_first(&self) {
@@ -363,7 +368,8 @@ impl AppCoordinator {
             }
         }
         let state = self.shown_state();
-        self.apply_tab_settings(&state, &engine);
+        let swiping = self.swipe_tail_waits();
+        self.apply_tab_settings(&state, &engine, swiping);
         self.apply_boosts(&state, &engine);
         self.apply_pages_peeking_other_sites(&state, &engine);
         self.tell_open_pages_link_keys(&state, engine.as_ref());
@@ -371,15 +377,9 @@ impl AppCoordinator {
         let state = self.shown_state();
         self.sync_extension_windows(&state, &engine);
         self.apply_auto_pip_for(&state, &engine);
-        self.apply_video_upscaling(state.settings.video_upscaling, &engine);
-        self.apply_adaptive_dark(&state, &engine);
-        self.apply_pip_close_pauses_video(state.settings.pip_close_pauses_video, &engine);
-        self.apply_pip_glass(state.settings.liquid_glass_enabled(), &engine);
-        self.apply_pip_captions(&state.settings, engine.as_ref());
-        self.sync_global_hotkey();
-        self.apply_command_scroll_zoom(state.settings.command_scroll_zoom);
-        self.apply_mouse_gestures(state.settings.mouse_gestures);
-        self.apply_middle_click_autoscroll(state.settings.middle_click_autoscroll);
+        if !swiping {
+            self.apply_unhurried_settings(&engine);
+        }
     }
 
     fn primary_tabs_released(&self, has_primary: bool, primary_tabs: Option<WindowTabs>) -> bool {
@@ -600,12 +600,14 @@ impl AppCoordinator {
         let Some(engine) = self.engine().filter(|engine| engine.app_owns_windows()) else {
             return;
         };
-        let windows: Vec<EngineWindowId> = {
+        let windows: Vec<(WindowId, EngineWindowId)> = {
             let mut bridge = self.bridge.lock();
             bridge.app_windows.clear();
-            bridge.windows.iter().map(|(_, window)| *window).collect()
+            let attached = bridge.windows.iter();
+            attached.map(|(id, window)| (id.clone(), *window)).collect()
         };
-        for window in windows {
+        for (id, window) in windows {
+            self.announce_extension_window_closing(&id, window, engine.as_ref());
             engine.detach_app_window(window);
         }
     }
@@ -1904,6 +1906,7 @@ impl AppCoordinator {
 
     fn sync_profile_scripts(&self, profile: &ProfileId) {
         self.sync_user_scripts();
+        self.read_search_engines_at_launch(profile);
         if Self::PRELOAD_MENU_EXTENSIONS && !profile.is_incognito() {
             self.fetch_extensions(profile);
         }
@@ -2302,7 +2305,6 @@ impl AppCoordinator {
                 self.bind_tab_in(tab, engine_tab, window, Some(profile));
                 self.note_page_opened_here(tab, engine_tab);
                 self.note_page_opened(listed);
-                self.tag_for_restore(tab, engine_tab, &listed.profile_id, engine);
                 if let Some(page) = internal {
                     self.show_internal_page(tab, &page);
                 }
@@ -2493,7 +2495,6 @@ impl AppCoordinator {
                     into_empty_strip && restored.is_none(),
                 );
             }
-            self.tag_for_restore(tab, engine_tab, &listed.profile_id, &engine);
             if reopening && internal.is_none() {
                 self.bridge
                     .lock()
@@ -2541,36 +2542,6 @@ impl AppCoordinator {
         if info.can_go_back {
             ardia_telemetry::counts::add_for(consent.as_ref(), "reopened_pages_with_back", 1);
         }
-    }
-
-    fn tag_for_restore(
-        &self,
-        tab: &TabId,
-        engine_tab: EngineTabId,
-        profile: &ProfileId,
-        engine: &Arc<dyn BrowserEngine>,
-    ) {
-        if profile.is_incognito() {
-            return;
-        }
-        self.bridge.lock().lifecycle.history_pages.bind(tab);
-        let Ok(info) = engine.tab_info(engine_tab) else {
-            return;
-        };
-        self.note_group_tab(tab, &info);
-        let Some(folder) = self.service_profile_dir(profile) else {
-            return;
-        };
-        let reply = engine.call_service(
-            "ac_tab_restore_tag",
-            &folder,
-            &json!({ "tab": info.tab_id, "key": tab.as_str() }).to_string(),
-        );
-        self.spawn(async move {
-            if let Err(problem) = reply.await {
-                log::debug!("the page couldn't be tagged for reopening: {problem}");
-            }
-        });
     }
 
     pub(crate) fn bind_tab(&self, tab: &TabId, engine_tab: EngineTabId, window: &WindowId) {
@@ -2636,6 +2607,9 @@ impl AppCoordinator {
             let prev = bridge.tabs.by_left(tab).copied();
             let fresh = prev != Some(engine_tab);
             bridge.tabs.insert(tab.clone(), engine_tab);
+            if listed.is_some_and(|listed| !listed.is_incognito()) {
+                bridge.lifecycle.history_pages.bind(tab);
+            }
             if fresh {
                 bridge.chromium_groups.sessions.remove_left(tab);
             }
@@ -2722,9 +2696,6 @@ impl AppCoordinator {
                 ardia_telemetry::counts::count("tab_loading_backdrops_applied");
             }
         }
-        if let Some(info) = native.as_ref() {
-            self.note_group_tab(tab, info);
-        }
         self.replay_asks_held_for(engine_tab);
         self.note_tab_had_page(tab);
         self.dispatch_quietly(Action::UpdatePage {
@@ -2735,10 +2706,13 @@ impl AppCoordinator {
                 ..page
             },
         });
-        if let Some(engine) = engine {
+        if let Some(engine) = engine.as_ref() {
             let _ = engine.tab_command(engine_tab, TabCommand::DeliverHeldPageMessages);
         }
         self.flush_deferred_reload(tab, engine_tab, true);
+        if let Some(info) = native.or_else(|| engine.as_ref()?.tab_info(engine_tab).ok()) {
+            self.note_group_tab(tab, &info);
+        }
         self.mark_dirty();
     }
 
@@ -2906,7 +2880,20 @@ impl AppCoordinator {
         }
     }
 
-    fn apply_tab_settings(&self, state: &BrowserState, engine: &Arc<dyn BrowserEngine>) {
+    fn apply_tab_settings(
+        &self,
+        state: &BrowserState,
+        engine: &Arc<dyn BrowserEngine>,
+        swiping: bool,
+    ) {
+        let shown: HashSet<TabId> = self
+            .bridge
+            .lock()
+            .shown
+            .values()
+            .flatten()
+            .cloned()
+            .collect();
         let mapped: Vec<(TabId, EngineTabId, Applied)> = {
             let bridge = self.bridge.lock();
             bridge
@@ -2921,14 +2908,6 @@ impl AppCoordinator {
                 })
                 .collect()
         };
-        let shown: HashSet<TabId> = self
-            .bridge
-            .lock()
-            .shown
-            .values()
-            .flatten()
-            .cloned()
-            .collect();
         let system_dark = self.system_dark();
         let mut backgrounds = HashMap::new();
         for (tab, engine_tab, applied) in mapped {
@@ -2936,6 +2915,19 @@ impl AppCoordinator {
                 continue;
             };
             let mut next = applied;
+            if let Some(muted) = applied
+                .muted
+                .to_send(ardia_state::mute::silenced(state, listed))
+                && engine.set_muted(engine_tab, muted).is_ok()
+            {
+                next.muted.sent(muted);
+            }
+            if swiping && !shown.contains(&tab) {
+                if next != applied {
+                    self.bridge.lock().runtime_mut(&tab).engine.applied = Some(next);
+                }
+                continue;
+            }
             if self.backend() == EngineBackend::Mac {
                 let color = *backgrounds
                     .entry(&listed.window_id)
@@ -2945,13 +2937,6 @@ impl AppCoordinator {
                 {
                     next.contents_background = Some(color);
                 }
-            }
-            if let Some(muted) = applied
-                .muted
-                .to_send(ardia_state::mute::silenced(state, listed))
-                && engine.set_muted(engine_tab, muted).is_ok()
-            {
-                next.muted.sent(muted);
             }
             if let Some(zoom) = ardia_state::zoom::to_send(listed.zoom, applied.zoom)
                 && engine.set_zoom(engine_tab, zoom).is_ok()
@@ -5463,6 +5448,10 @@ mod tests {
         }
         fn install_questions(&self, questions: ardia_engine::desktop::Questions) {
             *self.0.questions.lock() = Some(questions);
+        }
+        fn detach_surface(&self, window: u64) {
+            self.0.calls.lock().push(("detach".into(), json!({})));
+            self.0.call_windows.lock().push(window);
         }
         fn abandon_host_calls(&self) {}
         fn cancel_service_calls(&self) {}
@@ -8255,6 +8244,33 @@ mod tests {
             .unwrap()
             .window
             .expect("a window")
+    }
+
+    #[test]
+    fn quitting_tells_extensions_that_every_window_closes() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let h = SlotApp::build(EngineBackend::Linux, false);
+        h.transport.speaks_v2.store(true, Ordering::Relaxed);
+        h.pump_all();
+        let second = open_window(&h, WindowKind::Main, None);
+        attach_window(&h, &second, 0x80);
+        h.app.detach_app_windows();
+        let calls = h.transport.calls.lock();
+        let windows = h.transport.call_windows.lock();
+        for window in [1, 0x80] {
+            let said: Vec<&str> = calls
+                .iter()
+                .zip(windows.iter())
+                .filter(|(_, to)| **to == window)
+                .filter_map(|((verb, args), _)| match verb.as_str() {
+                    "detach" => Some("detached"),
+                    _ => args["op"]
+                        .as_str()
+                        .filter(|op| *op == "extensionWindowClosing"),
+                })
+                .collect();
+            assert_eq!(said, ["extensionWindowClosing", "detached"]);
+        }
     }
 
     #[test]

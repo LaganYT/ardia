@@ -33,6 +33,7 @@ enum Op {
     Reopen(Option<u8>),
     Move(u8, u8, u8),
     MoveTabs(u8, Vec<u8>, Option<u8>),
+    MoveBehind(u8, u8, Option<u8>),
     Pin(u8, u8),
     Navigate(u8),
     Commit(u8, bool),
@@ -328,6 +329,7 @@ fn op() -> impl Strategy<Value = Op> {
         2 => proptest::option::of(n).prop_map(Op::Reopen),
         2 => (n, n, n).prop_map(|(t, w, i)| Op::Move(t, w, i)),
         2 => (n, proptest::collection::vec(0u8..6, 1..5), proptest::option::of(n)).prop_map(|(w, ts, b)| Op::MoveTabs(w, ts, b)),
+        2 => (n, n, proptest::option::of(n)).prop_map(|(t, w, b)| Op::MoveBehind(t, w, b)),
         2 => (n, 0u8..3).prop_map(|(t, p)| Op::Pin(t, p)),
         2 => n.prop_map(Op::Navigate),
         2 => (n, any::<bool>()).prop_map(|(t, audible)| Op::Commit(t, audible)),
@@ -613,6 +615,15 @@ fn action(s: &BrowserState, op: &Op) -> Option<Action> {
             let listed = &s.windows[&window].tab_ids;
             Action::MoveTabs {
                 tabs: ts.iter().filter_map(|i| pick(listed, *i)).collect(),
+                before: before.and_then(|i| pick(listed, i)),
+                window,
+            }
+        }
+        Op::MoveBehind(t, w, before) => {
+            let window = window(w)?;
+            let listed = &s.windows[&window].tab_ids;
+            Action::MoveTabsBehind {
+                tabs: vec![tab(t)?],
                 before: before.and_then(|i| pick(listed, i)),
                 window,
             }
@@ -1122,6 +1133,13 @@ fn keeps_the_state_consistent(ops: &[Op]) -> Result<(), TestCaseError> {
                     let lost = first_lost_history(&w, &cleared);
                     prop_assert_eq!(lost, None, "{} forgets a history", shown);
                 }
+                if let Action::MoveTabsBehind { tabs, window, .. } = action
+                    && !was.in_pinned_container(tabs[0].as_str())
+                    && let Some(reading) = was.active_tab(window.as_str())
+                {
+                    let now = w.state.active_tab(window.as_str()).map(|t| &t.id);
+                    prop_assert_eq!(now, Some(&reading.id), "{} changed the page shown", shown);
+                }
                 let lost = lost_for_good(was, action, &w.state, w.now);
                 prop_assert!(lost.is_empty(), "{} lost {:?} for good", shown, lost);
                 let taken = pages_taken_from_the_front(was, &w.state);
@@ -1542,10 +1560,10 @@ fn missing_top_apps(s: &BrowserState) -> BTreeSet<(ProfileId, String)> {
 #[test]
 fn shared_top_apps_stay_when_a_tab_arrives_or_one_moves_to_another_profile() {
     let mut runner = TestRunner::deterministic();
-    let step = (op(), any::<u8>(), any::<u8>(), 0u8..7);
+    let step = (op(), any::<u8>(), any::<u8>(), 0u8..10);
     let sequences = proptest::collection::vec(step, 1..60);
     let mut checked = 0;
-    for n in 0..400 {
+    for n in 0..600 {
         let steps = sequences.new_tree(&mut runner).expect("steps").current();
         let mut w = sharing_top_apps(2 + n % 2);
         let away = w.create_profile("Away");
@@ -1582,7 +1600,31 @@ fn shared_top_apps_stay_when_a_tab_arrives_or_one_moves_to_another_profile() {
             };
             let first = shown.filter(is_tile).take(1).cloned().collect();
             let tile = brought.map_or(first, |tab| vec![tab]);
-            let action = if *kind == 0 {
+            let shows_target = w.state.windows[&window].profile_id == profile;
+            let drops = *kind > 7 && shows_target;
+            let from_another = |id: &&TabId| {
+                let tab = &w.state.tabs[*id];
+                tab.profile_id != profile && tab.pin.as_ref().is_some_and(TabPin::is_tile)
+            };
+            let listed = w.state.windows[&window].tab_ids.iter();
+            let dragged = listed.filter(from_another).take(1).cloned().collect();
+            let action = if drops {
+                let lane = if *kind == 8 {
+                    ProfileLane::Row
+                } else {
+                    ProfileLane::List(None)
+                };
+                Action::DropTabsInProfile {
+                    tabs: dragged,
+                    profile,
+                    before: None,
+                    lane,
+                }
+            } else if *kind > 7 {
+                continue;
+            } else if *kind == 7 {
+                Action::CloseWindow { window }
+            } else if *kind == 0 {
                 Action::SwitchProfile { window, profile }
             } else if *kind == 5 {
                 Action::DropTabsInProfile {
@@ -1611,9 +1653,13 @@ fn shared_top_apps_stay_when_a_tab_arrives_or_one_moves_to_another_profile() {
             if w.try_act(action.clone()).is_err() {
                 continue;
             }
+            check_invariants(&w.state);
             checked += 1;
-            let moves_out = kind > &2 && !leads_to_a_sharing_profile;
-            if moves_out {
+            if drops {
+                continue;
+            }
+            let moves = (3..7).contains(kind);
+            if moves && !leads_to_a_sharing_profile {
                 continue;
             }
             let (had, has) = (shared_top_apps(&before), shared_top_apps(&w.state));
@@ -1629,7 +1675,7 @@ fn shared_top_apps_stay_when_a_tab_arrives_or_one_moves_to_another_profile() {
             let joined_the_same_pin = |id: &TabId| {
                 let was = &before.tabs[id];
                 let mut there = w.state.tabs.values().filter(|t| t.profile_id == target);
-                *kind > 2
+                moves
                     && was.url == was.pin_home()
                     && there.any(|t| {
                         t.is_pinned()
@@ -1674,7 +1720,7 @@ classify_actions! {
         OpenWindow CloseWindow TearOffTabs OpenLastWindowOrNew FocusWindow Dock SwitchProfile
         PromoteLittleArdia NewTab ActivateTab SelectTabAt CycleTab CloseTabs CloseSyncedTabs
         CloseTabsClosedElsewhere ForgetTabs ReopenClosed RestoreClosed RestoreLayout
-        ClearRecentlyClosed MoveTab MoveTabs SetPin DropPinnedRows PinTabs MoveTabsToProfile
+        ClearRecentlyClosed MoveTab MoveTabs MoveTabsBehind SetPin DropPinnedRows PinTabs MoveTabsToProfile
         DropTabsInProfile MovePage Navigate UpdatePage SleepTabs DuplicateTab SetPinnedUrl
         ClearUnpinned CloseDuplicateTabs ArrangeTabs CleanUpTabs TidyTabs TidyPins UntidyTabs
         Rearrange UndoClear CreateGroup GroupTabs UpdateGroup AddToGroup DropIntoGroup

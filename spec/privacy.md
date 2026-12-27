@@ -158,6 +158,11 @@ They are not encrypted, like the session and history files beside them.
 - Never kept: anything from an Incognito profile or window, any address that isn't `http` or `https` (`file:`, `chrome://`, `ardia://`, extension pages), and pages flagged as sensitive.
 - A file's name is a hash of its tab, profile and address, so a tab that has moved on never finds its old picture.
 - A cut, damaged or swapped file is refused.
+- A tab's picture is deleted when the tab closes, changes address or profile, or its page is flagged as sensitive, when the page is removed from history, and when its profile is deleted.
+  The file goes a moment after the picture stops being shown. If Ardia crashes in that moment, or the system refuses the deletion until Ardia quits,
+  the next launch deletes the file, unless its tab is visible and still on the same page. Then the picture can show once more until the page loads.
+- At launch only the visible tabs' pictures are read. Every other file in the folder is deleted.
+- At most 32 pictures and 24 MiB are kept, 2 MiB each. The least recently used go first.
 
 ## Which crashes an instance may send
 

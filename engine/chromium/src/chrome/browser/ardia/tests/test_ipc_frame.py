@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 import unittest
 
-from sanitized_scenarios import RUN_SECONDS, build
+from sanitized_scenarios import RUN_SECONDS, build, build_and_run
 
 
 TESTS = pathlib.Path(__file__).resolve().parent
@@ -26,6 +26,14 @@ class IpcFrameTests(unittest.TestCase):
             result = subprocess.run([str(executable), str(FIXTURE)], capture_output=True, text=True, timeout=RUN_SECONDS)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("ipc frame scenarios passed", result.stdout)
+
+    def test_the_router_answers_in_order_and_acts_before_it_acknowledges(self):
+        build_and_run(
+            self,
+            [ROOT / "ac_ipc_frame.cc", ROOT / "ac_ipc_router.cc", TESTS / "ipc_router/scenarios.cc"],
+            [TESTS / "ipc_frame", ROOT.parents[2]],
+            "ipc router scenarios passed",
+        )
 
 
 if __name__ == "__main__":

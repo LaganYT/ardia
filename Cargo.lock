@@ -467,10 +467,12 @@ dependencies = [
 name = "ardia-engine-ipc"
 version = "0.3.0"
 dependencies = [
+ "ardia-fs",
  "ardia-platform",
  "ardia-telemetry",
  "libc",
  "log",
+ "uuid",
  "windows-sys 0.61.2",
 ]
 

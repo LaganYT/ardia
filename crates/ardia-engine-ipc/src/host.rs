@@ -497,6 +497,9 @@ fn loss_reason(reason: KillReason) -> Option<LossReason> {
 }
 
 fn write_loop(inbox: Receiver<Vec<u8>>, mut writer: Box<dyn Write + Send>) {
+    if writer.flush().is_err() {
+        return;
+    }
     while let Ok(bytes) = inbox.recv() {
         if writer
             .write_all(&bytes)

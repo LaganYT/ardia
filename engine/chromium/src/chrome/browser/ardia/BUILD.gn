@@ -125,6 +125,8 @@ ardia_sources = [
   "ac_history.cc",
   "ac_ipc_frame.cc",
   "ac_ipc_frame.h",
+  "ac_ipc_router.cc",
+  "ac_ipc_router.h",
   "ac_load_signals.h",
   "ac_memory.cc",
   "ac_memory_saver.cc",

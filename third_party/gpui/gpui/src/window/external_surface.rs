@@ -6,13 +6,16 @@ use std::{cell::RefCell, ffi::c_void, ptr::NonNull, rc::Rc};
 pub enum ExternalSurfaceHandle {
     CaContext(u32),
     SharedComposition(u64),
-    DmaBuf {
-        fd: i32,
-        fourcc: u32,
-        modifier: u64,
-        stride: u32,
-        offset: u32,
-    },
+    DmaBuf(DmaBufPlane),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DmaBufPlane {
+    pub fd: i32,
+    pub fourcc: u32,
+    pub modifier: u64,
+    pub stride: u32,
+    pub offset: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

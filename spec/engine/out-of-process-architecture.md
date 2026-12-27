@@ -68,7 +68,7 @@ Phase 1 ships the transport in `crates/ardia-engine-ipc`:
 | OS | Channel | Why |
 |---|---|---|
 | macOS, Linux | `socketpair(AF_UNIX, SOCK_STREAM)`; the child's end becomes its stdin only, and the engine reads and writes that one socket (`engine_side_channel`). Its stdout and stderr stay free for logs | Private by construction (no path, no listener, nothing another process can connect to). Anything the engine or a library prints to stdout can't corrupt the stream. Later carries file descriptors with `SCM_RIGHTS` for DMA-BUF planes and shared memory. |
-| Windows | Anonymous pipes on the child's stdin and stdout | Private handles inherited by one child, but anything the engine prints to stdout corrupts the stream until phase 3 moves to a named pipe. That pipe gets a per-launch random name and a DACL for the current user only, so `DuplicateHandle` targets can be exchanged. |
+| Windows | Two one-way named pipes per launch, `\\.\pipe\ardia-engine-<random>-commands` and `-events` (`process/windows/pipes.rs`); the engine finds the name in `ARDIA_ENGINE_PIPE`. Its stdout stays free for logs | The name is random and refused if it already exists, only the current user can open it, remote clients are rejected, and the shell reads and writes nothing until the connected process is the engine it started. It disconnects anything else that opens a pipe first, and the engine retries a busy pipe for up to 2 seconds. The writer thread starts by flushing, which is what makes the shell accept on the command pipe before it has anything to send. Two pipes, because reads and writes on one synchronous pipe handle wait for each other. |
 
 Framing (`frame.rs`) is length-prefixed binary, little-endian:
 
@@ -98,6 +98,11 @@ The engine's C++ half of this format is `engine/chromium/src/chrome/browser/ardi
 the macOS, Linux and Windows engines. `crates/ardia-engine-ipc/tests/fixtures/wire-v1.tsv` holds the exact bytes of every
 message, plus headers and messages both sides must refuse; `wire_fixture.rs` and `test_ipc_frame.py` each check their
 codec against it. A new message adds its row there first.
+
+`ac_ipc_router.{h,cc}` turns those messages into calls on a host. It carries a command out before it acknowledges it, so
+nothing the engine sends after a `Close` is acknowledged comes from the closed tab. A command it can read but not carry
+out (an address Chromium won't load, a size over 16384 pixels, a scale outside 0.25 to 16) is still acknowledged,
+and the router tells its host it was refused. `Resize` is in pixels, and the page is laid out at that size divided by the scale.
 
 The command set grows by appending kinds. An unknown kind is refused and logged, never guessed at, so an older shell
 and a newer engine (or the reverse) fail loudly at the frame, not deep in a handler.
@@ -190,6 +195,12 @@ until the call returns.
 On macOS the host is `gpui_macos/src/window/external_surface.rs`: a layer-hosting `NSView` with a flipped page layer, the
 same shape as Chromium's own browser window. A new size on the same context id only changes the `CALayerHost`'s bounds
 and scale. A new context id adds its layer before the old one leaves, in one transaction.
+
+On Wayland the host is `gpui_linux/src/linux/wayland/external_surface.rs`: a `wl_surface` of its own that the native view
+hosting makes a subsurface. It binds `zwp_linux_dmabuf_v1` only when the first surface is made. The format, modifier and
+layout are checked first, since the compositor may end the whole connection over a bad one, and the import uses `create`
+instead of `create_immed`, so a failed import is an event. An import that finishes after its engine was replaced is
+destroyed, and a replaced buffer is destroyed once the compositor releases it.
 
 ## Supervision
 

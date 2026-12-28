@@ -14,7 +14,8 @@ DESKTOP = SOURCE / 'ardia' / 'desktop'
 LINUX = REPO / 'engine/ardiacore-linux/src/ardia/linux'
 WIN = REPO / 'scripts/windows/engine/src/ardia/win'
 CHROMIUM_HEADERS = ('ac_desktop_clipboard.h', 'ac_desktop_crash.h', 'ac_desktop_document_reducer.h',
-                    'ac_desktop_engine_api.h', 'ac_desktop_engine_ops.h', 'ac_desktop_extension_view.h',
+                    'ac_desktop_engine_api.h', 'ac_desktop_engine_ops.h', 'ac_desktop_extension_requests.h',
+                    'ac_desktop_extension_view.h',
                     'ac_desktop_extension_windows.h', 'ac_desktop_host_core.h', 'ac_desktop_link_to_copy.h',
                     'ac_desktop_pip.h', 'ac_desktop_platform.h', 'ac_desktop_profile_ops.h',
                     'ac_desktop_sleep_core.h', 'ac_desktop_swipe_back.h', 'ac_desktop_tab_observer.h',
@@ -33,7 +34,7 @@ def without_comments(text):
 
 
 def gn_sources(text):
-    return re.findall(r'^\s*"([^"/:]+\.(?:h|cc))",$', text, re.M)
+    return re.findall(r'^\s*(?:sources = \[ )?"([^"/:]+\.(?:h|cc))"(?:,| \])$', text, re.M)
 
 
 class DesktopLayerTests(unittest.TestCase):
@@ -140,6 +141,40 @@ class StandaloneHeaderTests(unittest.TestCase):
             binary = pathlib.Path(scratch, 'extension_view_policy_test')
             subprocess.run([compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(SOURCE),
                             str(ROOT / 'tests/extension_view_policy_test.cc'), '-o', str(binary)],
+                           check=True, timeout=120)
+            subprocess.run([str(binary)], check=True, timeout=60)
+
+    def test_a_tab_muted_while_it_plays_keeps_its_media_session_in_every_order(self):
+        name = 'chromium-muted-tab-keeps-media-session.patch'
+        self.assertIn(f'chromium {name} linux,win', (REPO / 'engine/patches/series').read_text().splitlines())
+        patch = (REPO / 'engine/patches' / name).read_text()
+        patched = '\n'.join(line[1:] for line in patch.splitlines() if line[:1] in ('+', ' ') and not line.startswith('+++'))
+
+        def part(start, end):
+            self.assertEqual(patched.count(start), 1, start)
+            at = patched.index(start)
+            return patched[at:patched.index(end, at) + len(end)]
+
+        source = (ROOT / 'tests/muted_media_session_test.cc').read_text()
+        for place, text in (('PATCHED_NEEDS_SESSION', part('  return has_audio_ && ', ';')),
+                            ('PATCHED_HAS_SESSION', part('bool HasMediaSession(', '\n}')),
+                            ('PATCHED_NEW_PLAYER', part('    it->second->set_keeps_session_while_muted(', ';')),
+                            ('PATCHED_MUTED', part('  const bool kept = ', '    return;\n  }'))):
+            self.assertEqual(source.count(place), 1)
+            source = source.replace(place, text)
+        with tempfile.TemporaryDirectory(prefix='ardia-muted-media-') as scratch:
+            code, binary = pathlib.Path(scratch, 'muted.cc'), pathlib.Path(scratch, 'muted')
+            code.write_text(source)
+            subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', str(code), '-o', str(binary)],
+                           check=True, timeout=120)
+            subprocess.run([str(binary)], check=True, timeout=60)
+
+    def test_a_running_ardia_gets_every_link_of_a_launch_in_order(self):
+        compiler = os.environ.get('CXX', 'c++')
+        with tempfile.TemporaryDirectory(prefix='ardia-launch-links-') as scratch:
+            binary = pathlib.Path(scratch, 'launch_links_test')
+            subprocess.run([compiler, '-std=c++20', '-Wall', '-Wextra', '-Werror', '-I', str(SOURCE),
+                            str(ROOT / 'tests/launch_links_test.cc'), '-o', str(binary)],
                            check=True, timeout=120)
             subprocess.run([str(binary)], check=True, timeout=60)
 
@@ -3682,6 +3717,15 @@ class ExtensionWindowsWiringTests(unittest.TestCase):
         self.assertIn('TheRegistry().PinnedIn(*window)', place)
         self.assertIn('args.FindInt("pinned")', self.host)
         self.assertIn('found->second.state, active, pinned,', self.host)
+
+    def test_a_popup_is_never_opened_in_a_window_that_was_not_asked_for(self):
+        start = self.patch.index('ActionOpenPopupFunction::Run() {')
+        popup = self.patch[start:self.patch.index('\ndiff --git ', start)]
+        self.assertRegex(
+            popup,
+            r'GetWindowIdOfTab\(\s*\+?\s*active_tab->GetContents\(\)\) != window_id\) \{\n'
+            r'\+      return RespondNow\(Error\(kOpenPopupInactiveWindow\)\);',
+        )
 
     def test_the_first_tab_of_an_empty_window_gets_its_own_page(self):
         create = patch_function(self.patch, 'ExtensionFunction::ResponseAction TabsCreateFunction::Run() {')

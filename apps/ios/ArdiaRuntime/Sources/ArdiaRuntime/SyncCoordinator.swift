@@ -121,7 +121,9 @@ public final class SyncCoordinator {
     }
     self.pairing = pairing
     health = .connecting
-    _ = await secrets.migrate(deviceId: pairing.deviceId)
+    if LegacySyncPairing.expoSettled(for: pairing, directory: paths.sync) {
+      _ = await secrets.migrate(deviceId: pairing.deviceId)
+    }
     guard canStart(pairing) else { return }
     let secret: Data
     do {
@@ -161,8 +163,10 @@ public final class SyncCoordinator {
   }
 
   private func readPairing() throws -> SyncPairing? {
-    guard let pairing = try pairingStore.load() else { return try migrateExpo() }
-    if SyncStopping.load(directory: paths.sync)?.pending?.deviceId == pairing.deviceId {
+    let stopping = SyncStopping.read(directory: paths.sync)
+    try stopping.finishExpoCleanup(using: secrets)
+    guard let pairing = try pairingStore.load() else { return try migrateExpo(canImport: stopping.problem == nil) }
+    if stopping.list?.pending?.deviceId == pairing.deviceId {
       pairingStore.remove()
       health = .off
       return nil
@@ -171,16 +175,17 @@ public final class SyncCoordinator {
     return adoptExpo(replacing: pairing)
   }
 
-  private func migrateLegacy() throws -> LegacySyncPairing.Outcome {
+  private func migrateLegacy(canImport: Bool = true) throws -> LegacySyncPairing.Outcome {
     let outcome = try LegacySyncPairing.migrate(directory: paths.sync, defaultDeviceName: defaultDeviceName) { deviceId throws(KeychainProblem) in
-      try secrets.items.read(.expoSyncEntropy(deviceId: deviceId))
+      guard canImport else { throw .unavailable }
+      return try secrets.items.read(.expoSyncEntropy(deviceId: deviceId))
     }
     if case .lost(let deviceIds) = outcome { lostExpoDeviceIds = deviceIds }
     return outcome
   }
 
-  private func migrateExpo() throws -> SyncPairing? {
-    switch try migrateLegacy() {
+  private func migrateExpo(canImport: Bool) throws -> SyncPairing? {
+    switch try migrateLegacy(canImport: canImport) {
     case .migrated(let pairing):
       return pairing
     case .later:
@@ -274,7 +279,8 @@ public final class SyncCoordinator {
 
   private func retireAfterLegacyInbox() async {
     guard await legacyInboxAllowsSync() else { return }
-    guard pairing == nil, let stopped = SyncStopping.load(directory: paths.sync)?.pending else { return }
+    let stopping = SyncStopping.read(directory: paths.sync)
+    guard pairing == nil, let stopped = stopping.list?.pending, (try? stopping.finishExpoCleanup(using: secrets)) != nil else { return }
     await retire(stopped)
   }
 
@@ -813,7 +819,7 @@ public final class SyncCoordinator {
       folderProblem = String(localized: "This folder belongs to a different recovery phrase.")
       return false
     case .unavailable:
-      folderProblem = String(localized: "Ardia can’t read this folder. Make sure it’s downloaded in Files.")
+      folderProblem = folderError(found.check)
       return false
     }
     await retirePending()
@@ -825,6 +831,7 @@ public final class SyncCoordinator {
       return false
     }
     do {
+      try SyncStopping.read(directory: paths.sync).finishExpoCleanup(using: secrets)
       let deviceId = try syncNewDeviceId()
       var installed = false
       defer { if Task.isCancelled, !installed { secrets.remove(deviceId: deviceId) } }
@@ -846,6 +853,7 @@ public final class SyncCoordinator {
         folderIdentity: SyncPairing.identity(of: url, subfolder: found.subfolder), folderSubfolder: found.subfolder, ghosts: ghosts, expoSeen: expo?.stamp)
       try pairingStore.save(pairing)
       if let expo { LegacySyncPairing.markHandled(stamp: expo.stamp, directory: paths.sync) }
+      secrets.pruneMatchingExpo(deviceId: deviceId)
       pairingUnread = false
       for id in replaced where id != deviceId { secrets.remove(deviceId: id) }
       stopping.clear()
@@ -893,7 +901,7 @@ public final class SyncCoordinator {
     var fallback: FoundFolder?
     for name in LegacySyncPairing.subfolderNames where entries.contains(where: { $0.directory && $0.name == name }) {
       let nested = FoundFolder(subfolder: name, check: syncCheckFolder(secret: secret, folder: CoordinatedSyncFolder(root: url, subfolder: name)))
-      if nested.check == .matches { return nested }
+      if nested.check == .matches || (fallback == nil && nested.check == .unavailable) { return nested }
       if fallback == nil || (fallback?.check == .noSyncData && nested.check != .noSyncData) { fallback = nested }
     }
     return fallback ?? FoundFolder(subfolder: nil, check: check)
@@ -904,11 +912,17 @@ public final class SyncCoordinator {
     syncCheckFolder(secret: secret, folder: folder)
   }
 
+  private func folderError(_ check: FolderCheck) -> String {
+    check == .unavailable
+      ? String(localized: "Ardia can’t read this folder. Make sure it’s downloaded in Files.")
+      : String(localized: "This folder doesn’t have your computer’s sync data.")
+  }
+
   private func reconnect(to url: URL, bookmark: Data, pairing: SyncPairing, secret: Data) async -> Bool {
     let found = await Self.find(secret: secret, in: url)
     guard !Task.isCancelled else { return false }
     guard found.check == .matches else {
-      folderProblem = String(localized: "This folder doesn’t have your computer’s sync data.")
+      folderProblem = folderError(found.check)
       return false
     }
     guard let updated = movePairing(from: pairing, to: url, subfolder: found.subfolder, bookmark: bookmark) else { return false }
@@ -926,7 +940,7 @@ public final class SyncCoordinator {
     let found = await Self.find(secret: secret, in: url)
     guard !Task.isCancelled else { return false }
     guard found.check == .matches else {
-      folderProblem = String(localized: "This folder doesn’t have your computer’s sync data.")
+      folderProblem = folderError(found.check)
       health = .folderProblem
       return false
     }
@@ -957,10 +971,14 @@ public final class SyncCoordinator {
 
   public func stop() async -> Bool {
     guard !isStopping else { return false }
+    var cleaned = false
     if let current = pairing {
-      let settled = stamped(current)
+      var settled = stamped(current)
       updatePairing(of: current.deviceId) { $0 = settled }
+      settled.needsExpoCleanup = true
       do { try SyncStopping.record(settled, directory: paths.sync) } catch { return false }
+      let stopping = SyncStopping.read(directory: paths.sync)
+      cleaned = stopping.list?.pending?.deviceId == settled.deviceId && (try? stopping.finishExpoCleanup(using: secrets)) != nil
       try? LegacySyncPairing.markRecovered(directory: paths.sync)
     }
     stopGeneration += 1
@@ -974,7 +992,7 @@ public final class SyncCoordinator {
     let running = session ?? replacedSession
     replacedSession = nil
     if let session = running, let client = runtime.client {
-      if await legacyInboxAllowsSync() {
+      if cleaned, await legacyInboxAllowsSync() {
         let local = await LocalBrowsingBuilder.build(client: client, deviceName: deviceName, fetchedDue: [])
         landed = (try? await session.stop(local)) == true
       }

@@ -79,8 +79,10 @@ Rust and packaging
   profile `mobile`) and generates the Swift. It hashes its inputs and skips the build when nothing changed.
   `--force` rebuilds, `--device-only` skips the simulator slice, and `--check` builds nothing and fails when the
   framework is stale.
-- `.github/workflows/_mobile.yml`: fmt, clippy, tests and cargo-deny (a checksum-pinned binary) on Linux, then
-  the xcframework build and the `ArdiaMobileCore` simulator tests on macOS.
+- `.github/workflows/ci.yml`: fmt, clippy and tests on Linux in `checks`, and a checksum-pinned cargo-deny in `deny`
+  when a manifest, the workspace lockfile, the Rust toolchain, Cargo configuration or the check itself changes.
+  `.github/workflows/maintenance.yml` also checks workspace advisories daily.
+- `.github/workflows/_mobile.yml`: the xcframework build and the `ArdiaMobileCore` simulator tests on macOS.
 
 ## Build and test
 
@@ -139,6 +141,11 @@ Storage
   it is, and the next launch adds the old device ids. Connecting sync again before that passes them to the new pairing, and
   deletes `retire.json` only if it could be read. The ids in a `retire.json` that was kept wait for the next connect,
   because the Rust core takes old device ids only when a new pairing first starts.
+- A launch deletes Expo's sync keys only once `sync.json` is gone or was dealt with. Until then the phrase isn't moved
+  behind Face ID. Connecting deletes matching Expo keys after the new pairing is saved and sealed. Turning sync off
+  records the cleanup with the pending stop. If Expo holds the only key, Ardia saves and checks native sync material
+  before deleting matching keys. A failed cleanup retries before Expo import, retirement or a new connection (#16081).
+  Finishing an older turn-off at launch still deletes that device's Expo key without checking (#16080).
 - While `stopping.json` (stopped devices still to retire) is there but can't be read, new entries go to `stopping-2.json`. The
   unread file is never written, moved or deleted, and the next save joins both once they can be read.
 - Lists of old sync devices are newest first and `SyncStopping.unique` keeps the first 16, so the oldest are forgotten.
@@ -211,6 +218,8 @@ Sync
   is for a different folder and resets what the phone knows about it (#15347).
 - A chosen folder without sync data is searched for a sync folder inside it (`SyncCoordinator.find`). One from another
   recovery phrase is reported on purpose, not skipped for an empty folder, which would connect to nothing (#18843).
+  If `Ardia Sync` is unreadable, stop the search even when `Netnyahoo Sync` matches. A readable, empty
+  `Ardia Sync` still allows the matching older folder (#19413).
 - `movePairing` puts back the `chainSeen` from before the folder check on purpose: a sync that ends during the check
   saw the old folder, not the new one (#15734).
 - Spaces belong to the Mac and are read-only on the phone. Bookmarks are add-only: the phone queues a SaveBookmark
@@ -238,6 +247,9 @@ UI
   `url` on it. `StoppedLoad` ends it on our side; read `WebTab.pageURL`, not `webView.url`, for the page on screen. The
   dropped load is also in WebKit's saved state, so the tab keeps its last save while that still holds the page on screen.
   Otherwise it saves the dropped load, and the tab reopens on it with that page one Back away (#15725).
+- After Back to a page that now needs its own process (COOP), WebKit commits it but keeps `isLoading` and the old `url`,
+  and its history entry stays old too. `StoppedLoad` ends that load when the page finishes, and `pageURL` reads WebKit's
+  `_committedURL` (SPI) from the commit on (#15758).
 - After Stop ends a Back or Forward to another site, WebKit's history stays on the page never reached. `WebTab` asks for
   that page again and refuses it, which puts history back without a reload; until then it shows the page's own address
   and holds the next Back, Forward, Reload or typed address (#15800).

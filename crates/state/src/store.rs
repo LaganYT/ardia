@@ -680,11 +680,11 @@ impl BrowserStore {
         self.mark_dirty(
             Dirty {
                 session: true,
-                downloads: true,
-                bookmarks: true,
-                air_traffic: true,
-                typed_redirects: true,
-                boosts: true,
+                downloads: !Arc::ptr_eq(&current.downloads, &next.downloads),
+                bookmarks: !Arc::ptr_eq(&current.bookmarks, &next.bookmarks),
+                air_traffic: !Arc::ptr_eq(&current.air_traffic, &next.air_traffic),
+                typed_redirects: !Arc::ptr_eq(&current.typed_redirects, &next.typed_redirects),
+                boosts: !Arc::ptr_eq(&current.boosts, &next.boosts),
             },
             SAVE_DELAY,
         );
@@ -1161,14 +1161,12 @@ mod fence_tests {
                 },
             })
             .unwrap();
-        let store = Arc::new(store);
-        let flusher = Arc::clone(&store);
-        let flushing = std::thread::spawn(move || flusher.flush(Duration::from_secs(10)));
+        store.flush_soon();
         reached_rx
             .recv_timeout(Duration::from_secs(5))
             .expect("the save reached its rename");
         assert!(
-            !store.abandon_unsaved(Duration::from_millis(100)),
+            !store.abandon_unsaved(Duration::ZERO),
             "the save is still running at the deadline"
         );
         assert!(
@@ -1176,8 +1174,7 @@ mod fence_tests {
             "the folder is closed to writes even so"
         );
         resume_tx.send(()).unwrap();
-        let _ = flushing.join();
-        std::thread::sleep(Duration::from_millis(100));
+        drop(store);
         assert_eq!(
             std::fs::read(dir.path().join(SESSION)).unwrap(),
             saved,

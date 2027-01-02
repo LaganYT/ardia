@@ -737,6 +737,7 @@ pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static 
         reply
     }
 
+    #[must_use]
     fn show_menu(
         &self,
         items: Vec<NativeMenuItem>,
@@ -745,6 +746,7 @@ pub trait UiHost: crate::primitives::favicon::SiteIcons + Send + Sync + 'static 
         None
     }
 
+    #[must_use]
     fn show_popup_menu(
         &self,
         items: Vec<NativeMenuItem>,
@@ -1806,7 +1808,7 @@ impl UtilityWindowKind {
     pub fn from_app_url(url: &str) -> Option<Self> {
         let page = url
             .strip_prefix("ardia://")?
-            .split(['/', '?', '#'])
+            .split(['/', '\\', '?', '#'])
             .next()?;
         match page {
             "import" => Some(Self::Import),

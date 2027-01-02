@@ -1403,6 +1403,10 @@ mod tests {
             Some("https://[::1]:8443")
         );
         assert_eq!(site_origin("ardia://settings"), None);
+        assert_eq!(
+            site_origin("https://\\user@example.com/x").as_deref(),
+            Some("https://example.com")
+        );
     }
 
     #[test]

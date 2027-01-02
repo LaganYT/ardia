@@ -1,3 +1,4 @@
+mod frozen;
 mod launch_order;
 mod placement;
 mod reload;
@@ -51,7 +52,7 @@ pub(crate) fn engine_restore_url(url: &str) -> String {
     let target = state::omnibox::url::to_engine_url(url);
     let lower = target.to_ascii_lowercase();
     if let Some(rest) = lower.strip_prefix("chrome://") {
-        let host = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+        let (host, _) = state::omnibox::url::split_authority(rest.trim_start_matches(['/', '\\']));
         if BLOCKED_RESTORE_CHROME_HOSTS.contains(&host) {
             return String::new();
         }
@@ -2991,20 +2992,14 @@ impl AppCoordinator {
             }
             let asleep = matches!(listed.page.kind, PageKind::Asleep | PageKind::Frozen { .. })
                 && !shown.contains(&tab);
+            if !asleep || applied.asleep || listed.page.kind == PageKind::Asleep {
+                next.frozen_refusals = 0;
+            }
             if asleep && !applied.asleep {
                 if listed.page.kind == PageKind::Asleep {
                     next.asleep = self.sleep_when_asked(listed, engine_tab, engine);
                 } else {
-                    next.asleep = match engine.discard(engine_tab) {
-                        Ok(true) => true,
-                        Ok(false) => engine
-                            .tab_info(engine_tab)
-                            .is_ok_and(|info| !info.closed && info.discarded),
-                        Err(_) => false,
-                    };
-                    if next.asleep {
-                        self.suspend_media_for_discard(&tab);
-                    }
+                    self.discard_frozen(&tab, engine_tab, engine.as_ref(), &mut next);
                 }
             } else if !asleep
                 && applied.asleep
@@ -10104,6 +10099,9 @@ mod tests {
             "ardia://restart",
             "ARDIA://Restart/now",
             "chrome://restart",
+            "chrome://crash\\x",
+            "chrome://\\crash",
+            "chrome:///crash",
             "about:restart",
             "ardia://quit",
             "ardia://crash",

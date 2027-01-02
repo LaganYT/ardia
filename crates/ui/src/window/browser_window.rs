@@ -147,6 +147,7 @@ pub struct SidebarResizeDrag;
 struct OverlayState {
     occludes_page: bool,
     keyboard_overlay_open: bool,
+    extension_dragged: bool,
 }
 
 pub struct BrowserWindowView {
@@ -403,6 +404,7 @@ impl BrowserWindowView {
         crate::sidebar::tab_strip::forget_window(&window_id);
         crate::sidebar::strip_drag::note_window_visibility(&window_id, window.is_visible());
         let (applied_revision, state) = host.store().current();
+        crate::pages::tab_search_memory::sync_windows(&state);
         crate::scale::sync(&state, cx);
         crate::look::note_window_glass(window);
         let look = Look::new(&state, window_id.as_str(), window.appearance());
@@ -1097,6 +1099,7 @@ impl BrowserWindowView {
         let start_changed = self
             .panel
             .start_rows_changed(&self.state.settings, &next.settings);
+        let tabs_changed = !Arc::ptr_eq(&self.state.tabs, &next.tabs);
         let swipe_outlived = self.swipe.input_stale(&self.state, &next, &self.window_id);
         self.state = next;
         if swipe_outlived {
@@ -1106,6 +1109,10 @@ impl BrowserWindowView {
         self.applied_revision = self.applied_revision.max(revision);
         self.forget_viewport_focus_if_active_changed();
         if changed {
+            if tabs_changed {
+                crate::pages::bookmarks::sync_windows(&self.state);
+                crate::pages::tab_search_memory::sync_windows(&self.state);
+            }
             self.fresh_tab = self
                 .fresh_tab
                 .take()
@@ -1354,6 +1361,8 @@ impl BrowserWindowView {
         self.commit_refocus_after_menu.clear();
         self.commit_refocus_in_flight.clear();
         self.menu_overlay_active = false;
+        let (_, current) = self.host.store().current();
+        crate::pages::tab_search_memory::sync_windows(&current);
         crate::window::forget::forget_window(&self.window_id, cx);
         crate::window::viewports::forget(self.gpui_window);
         field_load::forget(self.gpui_window);
@@ -5658,7 +5667,7 @@ impl BrowserWindowView {
         let host = Arc::clone(&self.host);
         let native_menu = if self.host.native_menus()
             && !self.ui.menu.as_ref().is_some_and(|(target, _)| {
-                crate::popovers::context_menu::customized(self.window_id.as_str(), target)
+                crate::popovers::context_menu::requires_window_menu(self.window_id.as_str(), target)
             }) {
             self.ui.menu.take()
         } else {
@@ -5752,20 +5761,26 @@ impl BrowserWindowView {
         }
         let overlay_just_closed = self.overlay_state.occludes_page && !overlay_occludes;
         self.overlay_state.occludes_page = overlay_occludes;
-        if overlay_just_closed
+        let extension_dragged =
+            crate::content::toolbar_extensions::drag_of(&self.window_id).is_some();
+        let extension_drag_ended = self.overlay_state.extension_dragged && !extension_dragged;
+        self.overlay_state.extension_dragged = extension_dragged;
+        if (overlay_just_closed || extension_drag_ended)
             && !self.pointer_exited
             && !cx.has_active_drag()
             && !window.last_input_was_keyboard()
         {
             let pos = window.mouse_position();
-            self.restore_address_hover_after_overlay(
+            self.restore_address_hover(
                 sidebar_address_visible,
                 toolbar_address_visible,
                 active.as_ref(),
                 pos,
             );
-            self.ui.overlay_closed_epoch =
-                crate::primitives::hover_fill::note_overlay_closed(self.gpui_window);
+            if overlay_just_closed {
+                self.ui.overlay_closed_epoch =
+                    crate::primitives::hover_fill::note_overlay_closed(self.gpui_window);
+            }
         }
         self.sync_toolbar_field_hover(toolbar_address_visible, &shown_tabs, window, cx);
         let report_sheet = self.report_sheet(window, cx);
@@ -5825,7 +5840,7 @@ impl BrowserWindowView {
             now,
         );
         if let Some((target, _)) = native_menu {
-            crate::popovers::context_menu::present_native(&chrome, &target, window, cx);
+            let _ = crate::popovers::context_menu::present_native(&chrome, &target, window, cx);
         }
         self.menu_overlay_active = self.ui.menu.is_some();
         self.settle_owed_page_focus(window, cx);

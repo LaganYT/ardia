@@ -1442,17 +1442,18 @@ impl BrowserWindowView {
             self.toast_focus_changed(window, cx);
             return;
         }
-        let on_root_or_stop = window
-            .focused(cx)
-            .is_none_or(|focused| focused == self.focus || focused.tab_stop);
-        if on_root_or_stop && crate::sidebar::app_menu::shown_on(crate::platform::current(cx)) {
+        let on_page_list = window
+            .context_stack()
+            .iter()
+            .any(|context| context.contains(crate::pages::LIST_CONTEXT));
+        let tab_moves = on_page_list
+            || window
+                .focused(cx)
+                .is_none_or(|focused| focused == self.focus || focused.tab_stop);
+        if tab_moves && crate::sidebar::app_menu::shown_on(crate::platform::current(cx)) {
             cx.stop_propagation();
             telemetry::counts::count("chrome_tab_moves");
-            if back {
-                window.focus_prev(cx);
-            } else {
-                window.focus_next(cx);
-            }
+            crate::primitives::focus_reveal::tab(None, back, window, cx);
             if self.toast_focus.focused(window).is_some() {
                 window.focus(&self.focus, cx);
                 self.toast_focus
@@ -5425,15 +5426,16 @@ impl BrowserWindowView {
         let active_id = state
             .active_tab(self.window_id.as_str())
             .map(|tab| tab.id.clone());
-        if layout.caption_corner.is_some()
-            && active_id
-                .as_ref()
-                .is_none_or(|id| state.split_of(id.as_str()).is_none())
+        let mut alone = layout;
+        alone.reserve_caption_row(
+            state.settings.compact_toolbar,
+            state.settings.show_sidebar_button,
+        );
+        if active_id
+            .as_ref()
+            .is_none_or(|id| state.split_of(id.as_str()).is_none())
         {
-            layout.reserve_caption_row(
-                state.settings.compact_toolbar,
-                state.settings.show_sidebar_button,
-            );
+            layout = alone;
         }
         let full_toolbar_row = layout.toolbar;
         let toolbar_height = crate::content::auto_hide::toolbar_height(
@@ -6161,6 +6163,14 @@ impl BrowserWindowView {
             .children(sidebar_view)
             .children(embedded)
             .children(strip_under)
+            .when_some(
+                page_slots.as_ref().filter(|_| stock_shown && !page_full),
+                |div, slots| {
+                    let bars =
+                        alone.toolbar + crate::bookmarks_bar::room_in_any_tab(&state, &browser);
+                    div.child(slots.measure_area(layout.card, bars))
+                },
+            )
             .when(stock_shown, |this| {
                 let under = this
                     .children(docked_resize.map(&resize_handle))

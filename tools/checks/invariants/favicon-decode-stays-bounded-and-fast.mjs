@@ -7,6 +7,9 @@ const WEB_IMAGE = `${ui}/primitives/web_image.rs`;
 const WEB_IMAGE_MACOS = `${ui}/primitives/web_image/macos.rs`;
 const IPHONE_WEB_IMAGE = "apps/ios/ArdiaUI/Sources/ArdiaDesign/Components/WebImage.swift";
 const IPHONE_TAB_PICTURES = "apps/ios/ArdiaUI/Sources/ArdiaDesign/Snapshots/TabThumbnails.swift";
+const ANDROID_READER_IMAGES = "apps/android/app/src/main/kotlin/com/ardia/android/reading/ReaderImages.kt";
+const ANDROID_TAB_PICTURES = "apps/android/app/src/main/kotlin/com/ardia/android/browse/TabPictures.kt";
+const ANDROID_FAVICONS = "mobile/shared/android/src/main/java/com/ardia/design/FaviconPixels.kt";
 const IPHONE_SHARE_ICON = "apps/ios/Extensions/Share/SharePreviewIcon.swift";
 
 function checkFaviconDecodePath(source) {
@@ -103,9 +106,35 @@ function checkFaviconDecodePath(source) {
     "a page can show many large transparent pictures at once, so the iPhone must decode those one at a time",
   );
   assert.match(
-    source(IPHONE_SHARE_ICON),
-    /WebImage\.shrink\([^)]*mostDrawn:\s*WebImage\.mostDrawnPixelsInExtension\)/,
-    "the Share extension has little memory, so its preview must use the lower pixel limit",
+    iphone,
+    /max\(width,\s*height\)\s*<=\s*largestSide,\s*fitsInApp\(type,\s*properties,\s*pixels:\s*width\s*\*\s*height\)\s*else\s*\{\s*return\s+nil\s*\}\s*return\s*\(index,\s*max\(width,\s*height\),\s*isDecodedAlone\(/,
+    "ImageIO decodes some formats whole, so the iPhone must check their decoded size and take large ones one at a time",
+  );
+  assert.match(
+    iphone,
+    /fitsInExtension\(type,\s*properties\)\s*else\s*\{\s*return\s+nil\s*\}\s*return\s+shrink\([^)]*mostDrawn:\s*mostDrawnPixelsInExtension\)/,
+    "the Share extension has little memory, so its preview must check the decoded size first and use the lower pixel limit",
+  );
+  assert.doesNotMatch(
+    iphone,
+    /public\s+static\s+func\s+shrink\(/,
+    "other modules must not reach WebImage.shrink, which has no limit on the decoded size",
+  );
+  assert.equal(
+    source(IPHONE_SHARE_ICON).match(/\bWebImage\.extensionThumbnail\(/g)?.length,
+    2,
+    "the Share preview must shrink both files and bitmaps within the extension's memory limit",
+  );
+  assert.match(
+    iphone,
+    /guard\s+fitsInExtension\(width:\s*image\.width,\s*height:\s*image\.height,\s*bytesPerPixel:\s*bytesPerPixel\)\s*else\s*\{\s*return\s+nil\s*\}\s*return\s+drawn\(/,
+    "a bitmap must be measured before it is drawn, which can decode it whole",
+  );
+  assert.deepEqual(
+    allFiles("apps/ios/Extensions", (path) => path.endsWith(".swift"))
+      .filter((path) => /\bCGImageSourceCreate|\bUIImage\((?:data|contentsOfFile):|\.(?:png|jpeg|heic)Data\(/.test(source(path))),
+    [],
+    "an extension must shrink pictures with WebImage.extensionThumbnail; decoding or encoding one itself has no memory limit",
   );
   assert.deepEqual(
     ["apps/ios/App", "apps/ios/ArdiaRuntime/Sources", "apps/ios/ArdiaUI/Sources", "apps/ios/Extensions"]
@@ -114,6 +143,31 @@ function checkFaviconDecodePath(source) {
       .sort(),
     [IPHONE_WEB_IMAGE, IPHONE_TAB_PICTURES],
     "iPhone code must shrink pictures with WebImage.shrink; only tab pictures, which are opaque, may use ImageIO directly",
+  );
+
+  const android = source(ANDROID_READER_IMAGES);
+  assert.match(
+    android,
+    /\|\|\s*!fits\(bytes,\s*bounds\)\)\s*return@runCatching\s+null/,
+    "Android decodes some formats whole, so Reader must check the decoded size first",
+  );
+  assert.match(
+    android,
+    /if\s*\(shown\.height\(\)\s*==\s*height\)[^\n]*\n\s*val\s+part\s*=\s*runCatching\s*\{\s*region\(bytes,\s*shown,\s*options\)/,
+    "a tall lead image shows only its middle, so Android must decode only that part",
+  );
+  assert.match(
+    android,
+    /while\s*\(pixels\(width,\s*height,\s*options\.inSampleSize\)\s*>\s*mostShownPixels\(widest\)\)\s*options\.inSampleSize\s*\*=\s*2/,
+    "a tall picture that can't be read in part must be sampled to what the screen shows",
+  );
+  assert.deepEqual(
+    ["apps/android/app/src/main", "apps/android/engine/src/main", "mobile/shared/android/src/main"]
+      .flatMap((folder) => allFiles(folder, (path) => /\.(?:kt|java)$/.test(path)))
+      .filter((path) => /\bBitmapFactory\.decode(?:ByteArray|Stream)\b|\bBitmapRegionDecoder\.newInstance\b|\bImageDecoder\.decode/.test(source(path)))
+      .sort(),
+    [ANDROID_TAB_PICTURES, ANDROID_READER_IMAGES, ANDROID_FAVICONS],
+    "Android code must decode web pictures with ReaderImages or FaviconPixels, which limit the decoded size",
   );
 
   const floatLanczos = rust("crates").filter((path) => {
@@ -192,18 +246,63 @@ test("favicon decode stays bounded to target size and avoids Rgba32FImage + Lanc
     ],
     [
       IPHONE_WEB_IMAGE,
+      "fitsInApp(type, properties, pixels: width * height)",
+      "width * height <= mostPixels",
+    ],
+    [
+      IPHONE_WEB_IMAGE,
+      "isDecodedAlone(type, properties, pixels: width * height))",
+      "false)",
+    ],
+    [
+      ANDROID_READER_IMAGES,
+      " || !fits(bytes, bounds)",
+      "",
+    ],
+    [
+      ANDROID_READER_IMAGES,
+      "region(bytes, shown, options)",
+      "null",
+    ],
+    [
+      ANDROID_READER_IMAGES,
+      "        while (pixels(width, height, options.inSampleSize) > mostShownPixels(widest)) options.inSampleSize *= 2\n",
+      "",
+    ],
+    [
+      IPHONE_WEB_IMAGE,
       "context.interpolationQuality = .medium",
       "",
     ],
     [
-      IPHONE_SHARE_ICON,
-      ", mostDrawn: WebImage.mostDrawnPixelsInExtension",
-      "",
+      IPHONE_WEB_IMAGE,
+      ", mostDrawn: mostDrawnPixelsInExtension)\n  }\n\n  public",
+      ")\n  }\n\n  public",
+    ],
+    [
+      IPHONE_WEB_IMAGE,
+      "      fitsInExtension(type, properties)\n",
+      "      true\n",
+    ],
+    [
+      IPHONE_WEB_IMAGE,
+      "  static func shrink(",
+      "  public static func shrink(",
     ],
     [
       IPHONE_SHARE_ICON,
-      "WebImage.shrink(source, index: 0, maxSide: pixelSide, mostDrawn: WebImage.mostDrawnPixelsInExtension)",
-      "CGImageSourceCreateThumbnailAtIndex(source, 0, options)",
+      "WebImage.extensionThumbnail(data, maxSide: pixelSide)",
+      "UIImage(data: data)?.cgImage",
+    ],
+    [
+      IPHONE_SHARE_ICON,
+      "shared.cgImage.flatMap { WebImage.extensionThumbnail($0, maxSide: pixelSide) }",
+      "shared.pngData().flatMap { WebImage.extensionThumbnail($0, maxSide: pixelSide) }",
+    ],
+    [
+      IPHONE_WEB_IMAGE,
+      "guard fitsInExtension(width: image.width, height: image.height, bytesPerPixel: bytesPerPixel) else { return nil }",
+      "",
     ],
   ]) {
     assert.ok(read(path).includes(now), `${path}: ${now}`);

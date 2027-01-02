@@ -674,6 +674,8 @@ class ListValue {
   void Append(DictValue v);
   size_t size() const;
   const Value& operator[](size_t i) const;
+  auto begin() const { return items_.begin(); }
+  auto end() const { return items_.end(); }
   std::vector<Value> items_;
 };
 class DictValue {
@@ -2086,9 +2088,12 @@ class TabInterface {
  public:
   explicit TabInterface(content::WebContents* contents) : contents_(contents) {}
   content::WebContents* GetContents() const { return contents_; }
+  bool IsBlocked() const { return blocked_; }
+  void set_blocked(bool blocked) { blocked_ = blocked; }
 
  private:
   content::WebContents* contents_;
+  bool blocked_ = false;
 };
 }
 #endif
@@ -2327,12 +2332,15 @@ class DesktopTabObserver {
 #define ARDIA_DESKTOP_AC_DESKTOP_HOST_CORE_H_
 #include <map>
 #include <string>
+#include "ardia/desktop/ac_desktop_page_area.h"
 #include "base/auto_reset.h"
 #include "chrome/browser/ui/browser.h"
 #include "content/public/browser/web_contents.h"
 namespace ardia::desktop {
 class DesktopHostCore {
  public:
+  DesktopPageAreas& page_areas() { return page_areas_; }
+  DesktopPageAreas page_areas_;
   static Browser* BrowserOf(content::WebContents* wc) {
     auto it = Browsers().find(wc);
     return it == Browsers().end() ? nullptr : it->second;
@@ -2543,6 +2551,46 @@ void TestWindowOps() {
     return raw;
   });
   hooks.is_shutting_down = base::BindRepeating([&]() { return shutting_down; });
+
+  {
+    std::vector<uint64_t> sized;
+    DesktopPageKeys sized_only = OnlyPage("not asked yet");
+    hooks.size_hidden_pages = base::BindRepeating([&](uint64_t window, const DesktopPageKeys& only) {
+      assert(core.page_areas().Of(window));
+      sized.push_back(window);
+      sized_only = only;
+    });
+    base::ListValue keep;
+    keep.Append("pane");
+    base::DictValue args;
+    args.Set("width", 1401.0);
+    args.Set("height", 941.0);
+    args.Set("widthDip", 1121.0);
+    args.Set("heightDip", 753.0);
+    args.Set("keep", std::move(keep));
+    window_open = false;
+    auto closed = DispatchDesktopWindowOp("setPageArea", args, 10, hooks);
+    assert(closed && closed->GetDict().FindString("error"));
+    assert(!core.page_areas().Of(10) && sized.empty());
+    window_open = true;
+    auto taken = DispatchDesktopWindowOp("setPageArea", args, 10, hooks);
+    assert(taken && !taken->GetDict().FindString("error"));
+    assert(core.page_areas().ForHiddenPage(10, "a")->width_px == 1401);
+    assert(core.page_areas().ForHiddenPage(10, "a")->height_px == 941);
+    assert(core.page_areas().ForHiddenPage(10, "a")->width_dip == 1121);
+    assert(core.page_areas().ForHiddenPage(10, "a")->height_dip == 753);
+    assert(!core.page_areas().ForHiddenPage(10, "pane"));
+    assert(sized == std::vector<uint64_t>{10} && !sized_only);
+    DispatchDesktopWindowOp("setPageArea", args, 10, hooks);
+    assert(sized.size() == 1);
+    args.Set("keep", base::ListValue());
+    DispatchDesktopWindowOp("setPageArea", args, 10, hooks);
+    assert(sized.size() == 2 && sized_only == OnlyPage("pane"));
+    args.Set("width", 0.0);
+    auto empty = DispatchDesktopWindowOp("setPageArea", args, 10, hooks);
+    assert(empty && empty->GetDict().FindString("error"));
+    assert(core.page_areas().Of(10)->width_px == 1401 && sized.size() == 2);
+  }
 
   {
     base::DictValue args;
@@ -3684,6 +3732,19 @@ struct AppModalDialogObserver {
 };
 }
 ''',
+    'components/javascript_dialogs/app_modal_dialog_queue.h': r'''
+#pragma once
+namespace javascript_dialogs {
+struct AppModalDialogQueue {
+  bool active = false;
+  static AppModalDialogQueue* GetInstance() {
+    static AppModalDialogQueue queue;
+    return &queue;
+  }
+  bool HasActiveDialog() const { return active; }
+};
+}
+''',
     'ardia/core/ac_host_visibility.h': r'''
 #ifndef ARDIA_CORE_AC_HOST_VISIBILITY_H_
 #define ARDIA_CORE_AC_HOST_VISIBILITY_H_
@@ -4267,6 +4328,8 @@ OBSERVER_TEST_MAIN = r'''
 #include "base/task/single_thread_task_runner.h"
 #include "chrome/browser/devtools/devtools_window.h"
 #include "components/javascript_dialogs/app_modal_dialog_controller.h"
+#include "components/javascript_dialogs/app_modal_dialog_queue.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/media_session.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/web_contents.h"
@@ -4526,6 +4589,34 @@ void TestPageQuestionsNameTheirTab() {
   assert((asked == std::vector<std::string>{"second", "first"}));
   observer->ReleaseKey();
   for (auto* silent : {&first, &unwatched, static_cast<content::WebContents*>(nullptr)}) show(silent);
+  assert(asked.size() == 2);
+}
+
+void TestABoxOverThePageIsAPageQuestion() {
+  std::vector<std::string> asked;
+  DesktopTabObserverDelegate delegate;
+  delegate.send = base::BindRepeating([&](std::string_view topic, base::DictValue payload) {
+    assert(topic == "tab" && *payload.FindString("name") == "questionShown");
+    asked.push_back(*payload.FindString("key"));
+  });
+  content::WebContents page(nullptr, 1), unwatched(nullptr, 2);
+  DesktopTabObserver::Attach(&page, "page", delegate);
+  auto turn = [](content::WebContents* contents, bool blocked) {
+    tabs::TabInterface tab(contents);
+    tab.set_blocked(blocked);
+    DesktopTabObserver::NoteTabBlocked(&tab);
+  };
+  turn(&page, true);
+  assert((asked == std::vector<std::string>{"page"}));
+  turn(&page, false);
+  turn(&unwatched, true);
+  assert(asked.size() == 1);
+  auto* queue = javascript_dialogs::AppModalDialogQueue::GetInstance();
+  queue->active = true;
+  turn(&page, true);
+  assert(asked.size() == 1);
+  queue->active = false;
+  turn(&page, true);
   assert(asked.size() == 2);
 }
 
@@ -4993,6 +5084,7 @@ int main() {
   TestHostHooks();
   TestDesktopDevToolsLifetime();
   TestPageQuestionsNameTheirTab();
+  TestABoxOverThePageIsAPageQuestion();
   TestDesktopTabObserverMediaSession();
   TestThePagesVolumeReachesTheApp();
   TestFaviconUpdatesIncludeClears();

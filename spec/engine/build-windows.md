@@ -428,6 +428,7 @@ a Windows build needs.
 | `chromium-mac-async-root-frame-sink-teardown.patch` | left out (`mac`) | Mac only | Its only change, the root frame sink's `maybe_wait_on_destruction` (#3688), is compiled for macOS alone, so taking it would move the Windows engine key and change nothing |
 | `chromium-share-picker-finishes-once.patch` | left out (`mac`) | Mac only | Its only file, `content/app_shim_remote_cocoa/sharing_service_picker.mm`, is the macOS share sheet's delegate and isn't compiled on Windows |
 | `chromium-windowless-page-screen-rects.patch` | applies (`mac,win`) | Mac and shared | Its `render_widget_host_impl.cc` half builds and stays inert until a host hides a page's widget; the `_mac.mm` half isn't compiled on Windows |
+| `chromium-hidden-page-sizes.patch` | applies (`linux,win`) | OS-neutral | One condition in `render_widget_host_impl.cc`: hidden pages take each `setPageArea` size without waiting for a frame |
 | `chromium-mac-soft-navigation-time-origin.patch` | left out (`mac`) | Mac only | Its only change widens `soft_navigation_heuristics.cc`'s `#if BUILDFLAG(IS_FUCHSIA)` to the Mac (#4318), so on Windows it would only move the engine key |
 | `chromium-mac-mouse-move-cursor-check.patch` | left out (`mac`) | Mac only | Its only file, `content/app_shim_remote_cocoa/render_widget_host_view_cocoa.mm`, is the macOS page view and isn't compiled on Windows |
 | `chromium-mac-page-surface-size.patch` | left out (`mac`) | Mac only | The Cocoa render widget is absent from Windows |
@@ -490,6 +491,7 @@ a Windows build needs.
 | `chromium-linux-page-prompts.patch` | applies (`linux,win`) | OS-neutral | Null hooks for the autofill and password bubbles drawn by the shell; inert until the desktop host sets them |
 | `chromium-linux-navigation-hold-hook.patch` | applies (`linux,win`) | OS-neutral | `g_ardia_linux_navigation_throttles`, widened; `Host::Start` sets it through `ardia::desktop::InstallDesktopNavigationHold` for the content blocker's 10 s ruleset hold |
 | `chromium-linux-autoplay-policy.patch` | left out (`linux`) | OS-neutral | Linux only |
+| `chromium-linux-file-picker-window-size.patch` | left out (`linux`) | OS-neutral | Linux only |
 | `chromium-linux-web-store-uninstall.patch` | applies (`linux,win`) | OS-neutral | `g_ardia_linux_store_uninstall`, widened; null until the host sets it |
 | `chromium-linux-media-player-pip.patch` | applies (`linux,win`) | OS-neutral | The content-side candidates and request calls (`ArdiaLinuxPictureInPictureCandidates`), widened; called only by the host. `linux-hooks.gn` copies `ac_linux_content_hooks.h` |
 | `chromium-linux-shell-above-input.patch` | applies (`linux,win`) | OS-neutral | `g_ardia_linux_shell_passes_point` in `BrowserView::ShouldDescendIntoChildForEventHandling`; null until a BrowserView-hosted shell sets it |

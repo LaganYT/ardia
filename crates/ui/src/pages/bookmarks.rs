@@ -37,9 +37,9 @@ use crate::primitives::controls::{IconButton, PushButton};
 use crate::primitives::cover_probe::CoverProbe;
 use crate::primitives::favicon::render_favicon;
 use crate::primitives::icons::Icon;
-use crate::primitives::list;
 use crate::primitives::text_input::TextInput;
 use crate::primitives::virtual_list::{self, VirtualItem, band, outside_band, virtual_list};
+use crate::primitives::{focus_reveal, list};
 use crate::window::chrome::Chrome;
 
 pub const MENU_WIDTH: f32 = 240.0;
@@ -128,7 +128,7 @@ fn same_tree(a: Option<&Arc<BookmarkTree>>, b: Option<&Arc<BookmarkTree>>) -> bo
     }
 }
 
-fn item_key(id: &BookmarkId) -> SharedString {
+pub(crate) fn item_key(id: &BookmarkId) -> SharedString {
     SharedString::from(id.as_str().to_owned())
 }
 
@@ -862,7 +862,7 @@ fn folder_tree(
         .flex_none()
         .h_full()
         .overflow_y_scroll()
-        .track_scroll(&scroll)
+        .map(|tree| focus_reveal::follows_tab(tree, &scroll, px(space::XS), px(space::XS)))
         .py(px(space::XS))
         .child(
             virtual_list(key, &scroll)
@@ -889,7 +889,7 @@ fn folder_tree(
                         .when(highlighted, |this| this.bg(list::drop_target_fill(&p)))
                         .child(tree_row(
                             ctx.host.as_ref(),
-                            ("bookmarks-tree-row", index),
+                            "bookmarks-tree-row",
                             row,
                             model::TREE_ROW,
                             chosen,
@@ -913,7 +913,7 @@ fn folder_tree(
                                 })
                             },
                         ))
-                        .id(("bookmarks-tree-target", index))
+                        .id(item_key(&row.id))
                         .relative()
                         .map(|this| aims_drops(this, &mover, target, &probe))
                         .child(marker)
@@ -1233,6 +1233,7 @@ fn rows_view(ctx: &PageCtx, tree: &BookmarkTree, view: &ListView) -> AnyElement 
         .a11y(Role::ListBox, "Bookmarks")
         .a11y_set_size(count)
         .size_full()
+        .key_context(super::LIST_CONTEXT)
         .track_focus(&state.focus)
         .child(measure_width(&keys.ui))
         .on_key_down(move |event, _, cx| {
@@ -1254,7 +1255,7 @@ fn rows_view(ctx: &PageCtx, tree: &BookmarkTree, view: &ListView) -> AnyElement 
                 .id("bookmark-rows")
                 .size_full()
                 .overflow_y_scroll()
-                .track_scroll(&scroll)
+                .map(|rows| focus_reveal::follows_tab(rows, &scroll, px(space::S), px(space::S)))
                 .p(px(space::S))
                 .child(
                     virtual_list(key.clone(), &scroll)
@@ -1356,7 +1357,7 @@ fn bookmark_row(
             .when(top, |this| this.top(px(-model::DROP_LINE / 2.)))
             .when(!top, |this| this.bottom(px(-model::DROP_LINE / 2.)))
     };
-    list::ListRow::new(("bookmark-row", row.index), &p)
+    list::ListRow::new(item_key(&row.id), &p)
         .label(row.title.clone())
         .selected(selected)
         .a11y_set_item(row.index)
@@ -1424,7 +1425,7 @@ fn bookmark_row(
                 .size(px(more_size.box_size))
                 .when(!far && (state.selected || state.hovered), |slot| {
                     slot.child(
-                        IconButton::new(("bookmark-more", index), Icon::Ellipsis, &p)
+                        IconButton::new("bookmark-more", Icon::Ellipsis, &p)
                             .selector(format!("bookmark-more-{index}"))
                             .size(more_size)
                             .glyph(crate::primitives::controls::ROW_GLYPH)

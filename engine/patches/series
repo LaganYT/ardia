@@ -108,6 +108,7 @@ chromium chromium-mac-async-root-frame-sink-teardown.patch mac
 chromium chromium-share-picker-finishes-once.patch mac
 chromium chromium-windowless-page-screen-rects.patch mac,win
 chromium chromium-page-color-matrix.patch mac
+chromium chromium-hidden-page-sizes.patch linux,win
 chromium chromium-mac-soft-navigation-time-origin.patch mac
 chromium chromium-mac-mouse-move-cursor-check.patch mac
 chromium chromium-mac-page-surface-size.patch mac
@@ -244,6 +245,7 @@ chromium chromium-webrtc-audio-extension-renumber.patch
 chromium chromium-mac-sandbox-pipe-failure.patch mac
 chromium chromium-back-to-opener-deferred-activation.patch
 chromium chromium-web-request-auth-headers.patch
+chromium chromium-linux-file-picker-window-size.patch linux
 
 layer engine/chromium
 layer engine/core mac

@@ -33,6 +33,7 @@ use crate::primitives::controls::{
     ButtonKind, Checkbox, IconButton, MenuRow, PUSH_HEIGHT, PopUp, PushButton, popover, separator,
 };
 use crate::primitives::favicon::{render_favicon, resolve_history_favicon};
+use crate::primitives::focus_reveal;
 use crate::primitives::icons::Icon;
 use crate::primitives::list::{self, ListRowState, Row, group};
 use crate::primitives::sheets::{dialog_actions, dialog_title};
@@ -663,7 +664,7 @@ fn history_list(ctx: &Ctx, state: &HistoryUi, display: f32) -> AnyElement {
     let rows = virtual_list(state.list_key.clone(), &state.scroll)
         .sections(sections.clone())
         .small_list_rows(0)
-        .overscan(ROW_HEIGHT)
+        .overscan(DAY_HEADER + ROW_HEIGHT)
         .keep(state.cursor_key())
         .render(|index, _| match sections.place(index) {
             Some(Place::Header(day)) => day_header(day, layout.day_label(day), &ctx.p),
@@ -677,10 +678,11 @@ fn history_list(ctx: &Ctx, state: &HistoryUi, display: f32) -> AnyElement {
         .debug_selector(|| "history-list".into())
         .a11y(Role::List, "History")
         .a11y_set_size(sections.rows)
+        .key_context(super::LIST_CONTEXT)
         .track_focus(&state.list_focus)
         .size_full()
         .overflow_y_scroll()
-        .track_scroll(&state.scroll)
+        .map(|list| focus_reveal::follows_tab(list, &state.scroll, px(space::XS), px(space::XS)))
         .on_scroll(move |_, _, cx| {
             scrolled.update(cx, |ui, _| ui.last_scroll = Some(motion_clock::now()));
         })
@@ -807,7 +809,7 @@ fn history_row(ctx: &Ctx, row: &HistoryRow, at: usize, view: &RowView) -> AnyEle
         .justify_center()
         .child(
             div()
-                .id(("history-row-frame", at))
+                .id(SharedString::from(format!("history-row:{}", row.url)))
                 .w(px(PAGE_WIDTH))
                 .max_w_full()
                 .h(px(ROW_HEIGHT))
@@ -827,7 +829,7 @@ fn history_row(ctx: &Ctx, row: &HistoryRow, at: usize, view: &RowView) -> AnyEle
                 .child(
                     state
                         .grouped(&p, row.first, row.last)
-                        .id(("history-row", at))
+                        .id("history-row")
                         .debug_selector(move || format!("history-row-{at}"))
                         .size_full()
                         .pl(px(ROW_PAD_X))
@@ -855,11 +857,12 @@ fn history_row(ctx: &Ctx, row: &HistoryRow, at: usize, view: &RowView) -> AnyEle
                                 .w(px(CHECKBOX_SLOT))
                                 .when(show_controls || selecting, |this| {
                                     this.child(
-                                        Checkbox::new(("history-check", at), selected, "", &p)
-                                            .on_toggle(move |_, window, cx| {
+                                        Checkbox::new("history-check", selected, "", &p).on_toggle(
+                                            move |_, window, cx| {
                                                 let shift = window.modifiers().shift;
                                                 toggle.toggle(&toggle_url, shift, window, cx)
-                                            }),
+                                            },
+                                        ),
                                     )
                                 }),
                         )
@@ -873,7 +876,7 @@ fn history_row(ctx: &Ctx, row: &HistoryRow, at: usize, view: &RowView) -> AnyEle
                         )
                         .child(
                             crate::primitives::list::ListRow::base(
-                                ("history-link", at),
+                                "history-link",
                                 theme::tokens::radius::NONE,
                             )
                             .a11y_raw(
@@ -935,7 +938,7 @@ fn history_row(ctx: &Ctx, row: &HistoryRow, at: usize, view: &RowView) -> AnyEle
                                 })
                                 .when(show_controls, |this| {
                                     this.child(
-                                        IconButton::new(("history-more", at), Icon::Ellipsis, &p)
+                                        IconButton::new("history-more", Icon::Ellipsis, &p)
                                             .size(icon_button::L)
                                             .glyph(crate::primitives::controls::ROW_GLYPH)
                                             .tooltip("More actions", &p)
